@@ -8,7 +8,7 @@ CONFIG="${CONFIG_DIR}/config.json"
 LOGDIR="${HOME}/Library/Logs/desktop-relay"
 PLIST_DIR="${HOME}/Library/LaunchAgents"
 
-EDGE="cloudflare"; DOMAIN=""; VPS_HOST=""; VPS_PORT="2222"; WITH_POWER=0; WITH_T3=0
+EDGE="cloudflare"; DOMAIN=""; VPS_HOST=""; VPS_PORT="2222"; WITH_POWER=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --edge) EDGE="$2"; shift 2;;
@@ -16,7 +16,6 @@ while [ $# -gt 0 ]; do
     --vps) VPS_HOST="$2"; shift 2;;
     --vps-port) VPS_PORT="$2"; shift 2;;
     --power) WITH_POWER=1; shift;;
-    --t3) WITH_T3=1; shift;;
     *) echo "unknown flag: $1" >&2; exit 2;;
   esac
 done
@@ -61,15 +60,9 @@ esac
 
 EDGE_LINE="\"edge\": { \"kind\": \"$EDGE\" }"
 [ -n "$DOMAIN" ] && EDGE_LINE="\"edge\": { \"kind\": \"$EDGE\", \"domain\": \"$DOMAIN\" }"
-T3_LINE=""
-if [ "$WITH_T3" = 1 ]; then
-  T3_BIN="$(command -v t3)" || { echo "--t3 needs the t3 command (T3 Code)"; exit 1; }
-  T3_LINE="\"t3Cmd\": [\"$T3_BIN\"],"
-fi
 cat > "$CONFIG" <<EOF
 {
   $EDGE_LINE,
-  $T3_LINE
   "publicBaseUrl": "$PUBLIC_URL",
   "listenHost": "127.0.0.1",
   "listenPort": 8788,

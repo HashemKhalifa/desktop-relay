@@ -16,7 +16,6 @@ import { describeTool } from './tool-descriptions.ts';
 import { readResultTool, resultBytes, type ResultStore } from './results.ts';
 import type { Upstream } from './upstream.ts';
 import { browseFileTool, fileReadArgs, fileViewResult, fileViewerResource, fileViewerUri, previewFileTool, withoutAutomaticWidget } from './file-viewer.ts';
-import { callT3, isT3Tool, t3Tools } from './t3.ts';
 import { relayIcons } from './brand.ts';
 
 export interface Session {
@@ -40,13 +39,7 @@ export interface SessionCtx {
   rpcDeadlineMs: number;
   maxSessions: number;
   results: ResultStore;
-  t3Cmd?: string[];
   audit: (event: string, fields: Record<string, unknown>) => void;
-}
-
-// Every grantable tool: the upstream's, plus T3 Code's when the operator enabled it.
-export function toolNames(ctx: Pick<SessionCtx, 'upstream' | 't3Cmd'>): string[] {
-  return [...ctx.upstream.toolInventory(), ...(ctx.t3Cmd ? t3Tools : [])].map((t) => t.name);
 }
 
 function grantedResourceUris(ctx: SessionCtx, grants: Set<string>): Set<string> {
@@ -88,7 +81,7 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     createdAt: Date.now(),
     lastActivity: Date.now(),
     activeRequests: 0,
-    grants: grantedToolNames(principal, toolNames(ctx)),
+    grants: grantedToolNames(principal, ctx.upstream.toolInventory().map((t) => t.name)),
   };
 
   const transport = new StreamableHTTPServerTransport({
@@ -111,7 +104,7 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
   );
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [...ctx.upstream.toolInventory().filter((t) => session.grants.has(t.name)).map(describeTool).map(withoutAutomaticWidget), ...t3Tools.filter((t) => session.grants.has(t.name)), ...(session.grants.size ? [readResultTool] : []), ...(session.grants.has('read_file') ? [previewFileTool, browseFileTool] : [])],
+    tools: [...ctx.upstream.toolInventory().filter((t) => session.grants.has(t.name)).map(describeTool).map(withoutAutomaticWidget), ...(session.grants.size ? [readResultTool] : []), ...(session.grants.has('read_file') ? [previewFileTool, browseFileTool] : [])],
   }));
 
   server.setRequestHandler(ListResourcesRequestSchema, async (req, extra) => {
@@ -167,7 +160,7 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     const started = Date.now();
     ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation, tool: name, audience });
     const progressToken = (req.params._meta as { progressToken?: string | number } | undefined)?.progressToken;
-    const result = ctx.t3Cmd && isT3Tool(name) ? await callT3(ctx.t3Cmd, name, req.params.arguments ?? {}, ctx.rpcDeadlineMs) : await client.request(
+    const result = await client.request(
       { method: 'tools/call', params: browsing ? { ...req.params, name: 'read_file', arguments: viewArgs } : req.params },
       CompatibilityCallToolResultSchema,
       {
