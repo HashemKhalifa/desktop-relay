@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import * as creds from './creds.ts';
-import { createSession, closeSession, type Session, type SessionCtx } from './session.ts';
+import { createSession, closeSession, toolNames, type Session, type SessionCtx } from './session.ts';
 import { Upstream } from './upstream.ts';
 import { unknownGrantNames } from './policy.ts';
 import { ResultStore } from './results.ts';
@@ -17,6 +17,7 @@ interface Config {
   listenPort: number;
   upstreamCmd: string[];
   upstreamCwd: string;
+  t3Cmd?: string[];
   publicBaseUrl?: string;
   configDir: string;
   secretsPath: string;
@@ -47,6 +48,7 @@ function loadConfig(): Config {
     listenPort: raw.listenPort ?? 8788,
     upstreamCmd: raw.upstreamCmd,
     upstreamCwd: expandHome(raw.upstreamCwd ?? os.homedir()),
+    t3Cmd: raw.t3Cmd,
     publicBaseUrl: raw.publicBaseUrl,
     configDir: dir,
     secretsPath: expandHome(raw.secretsPath ?? `${dir}/principals.json`),
@@ -62,6 +64,9 @@ function loadConfig(): Config {
   };
   if (!Array.isArray(cfg.upstreamCmd) || cfg.upstreamCmd.length === 0 || !path.isAbsolute(cfg.upstreamCmd[0])) {
     throw new Error('config.upstreamCmd must be a non-empty array whose first element is an absolute path');
+  }
+  if (cfg.t3Cmd !== undefined && (!Array.isArray(cfg.t3Cmd) || typeof cfg.t3Cmd[0] !== 'string' || !path.isAbsolute(cfg.t3Cmd[0]))) {
+    throw new Error('config.t3Cmd must be an array whose first element is an absolute path');
   }
   return cfg;
 }
@@ -118,6 +123,7 @@ const ctx: SessionCtx = {
   rpcDeadlineMs: cfg.rpcDeadlineMs,
   maxSessions: cfg.maxSessions,
   results: new ResultStore(),
+  t3Cmd: cfg.t3Cmd,
   audit,
 };
 
@@ -373,7 +379,7 @@ upstream.onstatechange = (state, generation) => {
     for (const sess of [...sessions.values()]) closeSession(ctx, sess);
   }
   if (state === 'running') {
-    const inventory = upstream.toolInventory().map((t) => t.name);
+    const inventory = toolNames(ctx);
     for (const p of storeRef.current.principals) {
       const unknown = unknownGrantNames(p.tools, inventory);
       if (unknown.length) alert('unknown-tool-grant', `principal ${p.name} grants unknown tools: ${unknown.join(',')}`);

@@ -21,6 +21,10 @@ Changes since [v0.1.0](https://github.com/HashemKhalifa/desktop-relay/releases/t
 - Document setup, recovery, release verification, and session-count interpretation.
 - Prepare public source distribution: generic setup examples, a security reporting
   guide, license metadata, and exclusions for local credentials and keys.
+- Add opt-in [T3 Code tools](docs/T3_CODE.md) to list, read, start, and message its
+  coding-agent threads through the local `t3` command.
+- Fix the watchdog, which could not find `node` under launchd and so checked nothing.
+  It now works without a health token and restarts the tunnel on Cloudflare's 530.
 - Align the MCP SDK manifest with its 1.31.0 lockfile and run pnpm setup after
   checkout so the CI matrix can install the pinned dependencies.
 - Update runtime verification to read the explicit relay viewer resource and
