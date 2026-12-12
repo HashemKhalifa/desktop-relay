@@ -7,6 +7,8 @@
   <array>
     <string>@REPO@/scripts/watchdog.sh</string>
   </array>
+  <key>EnvironmentVariables</key>
+  <dict><key>PATH</key><string>@NODE_DIR@:/usr/bin:/bin:/usr/sbin:/sbin</string></dict>
   <key>StartInterval</key><integer>60</integer>
   <key>StandardOutPath</key><string>@LOGDIR@/watchdog.log</string>
   <key>StandardErrorPath</key><string>@LOGDIR@/watchdog.err.log</string>

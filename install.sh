@@ -83,7 +83,7 @@ EOF
 chmod 600 "$CONFIG"
 
 render() { # render <tmpl> <out> ; TUNNEL_ARGS is used inside the tunnel template
-  sed -e "s|@NODE@|$NODE_BIN|g" -e "s|@REPO@|$REPO|g" \
+  sed -e "s|@NODE@|$NODE_BIN|g" -e "s|@NODE_DIR@|$(dirname "$NODE_BIN")|g" -e "s|@REPO@|$REPO|g" \
       -e "s|@LOGDIR@|$LOGDIR|g" -e "s|@CONFIG@|$CONFIG|g" \
       -e "s|@TUNNEL_ARGS@|${TUNNEL_ARGS:-<string>/bin/true</string>}|g" \
       "$REPO/launchd/$1" > "$PLIST_DIR/$2"
