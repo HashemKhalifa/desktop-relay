@@ -1,9 +1,16 @@
 # Changelog
 
-## 0.2.0 — draft
+## 0.2.0 — 2026-12-12
 
 Changes since [v0.1.0](https://github.com/HashemKhalifa/desktop-relay/releases/tag/v0.1.0):
 
+- Add a local Chrome browser runner with a persistent, private profile for signed-in
+  website inspection, Kleinanzeigen searches, and screenshot capture. Browser
+  requests use the Mac's network route; login state remains outside the repository.
+- Serialize shared-profile browser jobs and preserve a recovery lock when a command
+  may still be running. Blocked pages and site errors require attention instead of
+  being reported as successful searches. Add browser-runner regression tests.
+- Update the pinned GitHub Actions used to install Node.js and pnpm.
 - Add an on-demand file viewer with syntax highlighting, line navigation,
   range search, wrapping, copy, download, and refresh. Preview text travels in
   component metadata. Explicit `preview_relay_file` calls create cards; ordinary
@@ -23,8 +30,9 @@ Changes since [v0.1.0](https://github.com/HashemKhalifa/desktop-relay/releases/t
   guide, license metadata, and exclusions for local credentials and keys.
 - Fix the watchdog, which could not find `node` under launchd and so checked nothing.
   It now works without a health token and restarts the tunnel on Cloudflare's 530.
-- Align the MCP SDK manifest with its 1.31.0 lockfile and run pnpm setup after
-  checkout so the CI matrix can install the pinned dependencies.
+- Pin MCP SDK 1.32.2 and Desktop Commander 0.3.5 with a reconciled frozen
+  lockfile. Remove the compact description for the upstream tool `get_prompts`,
+  which Desktop Commander no longer exposes.
 - Update runtime verification to read the explicit relay viewer resource and
   compare retained output with the known Unicode fixture after legacy previews
   were disabled.
