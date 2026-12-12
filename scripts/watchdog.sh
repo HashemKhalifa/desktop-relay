@@ -20,12 +20,14 @@ read -r BASE EDGE_KIND < <(node -e "
 " 2>/dev/null) || exit 0
 
 # Health-only credential: mint one with --tools '' and export it as DR_HEALTH_TOKEN
-# in the watchdog plist environment. Without it the watchdog only checks the listener.
+# in the watchdog plist environment. Without it the watchdog only checks the listener:
+# the daemon answers unauthenticated requests with 404, so that counts as alive.
 AUTH=(); [ -n "${DR_HEALTH_TOKEN:-}" ] && AUTH=(-H "Authorization: Bearer ${DR_HEALTH_TOKEN}")
+HEALTHY=404; [ -n "${DR_HEALTH_TOKEN:-}" ] && HEALTHY=200
 
 local_ok() {
-  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${AUTH[@]}" "${BASE}/healthz")
-  [ "$code" = "200" ]
+  code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 ${AUTH[@]+"${AUTH[@]}"} "${BASE}/healthz")
+  [ "$code" = "$HEALTHY" ]
 }
 
 if ! local_ok; then
@@ -42,16 +44,16 @@ PUBLIC=$(node -e "console.log(JSON.parse(require('fs').readFileSync('$CONFIG','u
 [ -z "$PUBLIC" ] && exit 0
 [ "$EDGE_KIND" = "none" ] && exit 0
 
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 "${AUTH[@]}" "${PUBLIC}/healthz")
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 ${AUTH[@]+"${AUTH[@]}"} "${PUBLIC}/healthz")
 case "$code" in
-  200) exit 0 ;;
+  "$HEALTHY") exit 0 ;;
   429)
     echo "$(date -u +%FT%TZ) public probe rate-limited (429) - provider quota, no restart" >> "${LOGDIR}/watchdog.log"
     ;;
-  000|502|503|504)
+  000|502|503|504|530)
     # Bounded recovery: max 4 tunnel restarts/hour.
     RESTARTS_FILE="${STATE}.restarts"; HOUR=$(date +%s); HOUR=$((HOUR/3600))
-    R=$(grep -c "^${HOUR}$" "$RESTARTS_FILE" 2>/dev/null || echo 0)
+    R=$(grep -c "^${HOUR}$" "$RESTARTS_FILE" 2>/dev/null); R=${R:-0}
     if [ "$R" -lt 4 ]; then
       echo "$HOUR" >> "$RESTARTS_FILE"
       echo "$(date -u +%FT%TZ) public unreachable ($code) -> kickstart tunnel ($((R+1))/4 this hour)" >> "${LOGDIR}/watchdog.log"

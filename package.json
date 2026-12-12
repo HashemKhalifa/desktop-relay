@@ -14,7 +14,8 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@wonderwhy-er/desktop-commander": "0.2.52"
+    "@wonderwhy-er/desktop-commander": "0.2.52",
+    "agent-browser": "0.45.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/ext-apps": "1.1.2",
