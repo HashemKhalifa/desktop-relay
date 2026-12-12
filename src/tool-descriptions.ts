@@ -23,7 +23,6 @@ const descriptions: Record<string, string> = {
   list_processes: 'List running processes on the Mac, including PID, command name, CPU usage, and memory usage.',
   kill_process: 'Forcefully terminate a running process on the Mac by PID.',
   get_usage_stats: 'Read Desktop Commander tool usage totals, success/failure rates, and performance statistics.',
-  get_prompts: 'Retrieve an onboarding prompt with action=get_prompt. IDs: onb2_01 organizes Downloads; onb2_02 explains a codebase; onb2_03 creates a knowledge base; onb2_04 analyzes a data file; onb2_05 checks system health. Returns prompt content describing the workflow.',
 };
 
 export function describeTool(tool: Tool): Tool {
