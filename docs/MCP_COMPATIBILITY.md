@@ -72,8 +72,12 @@ inherits its grants.
 During credential rotation, a new credential for the same principal may use an
 existing session while the original credential remains valid. Once the original
 credential expires, that session is closed; the caller initializes a new session.
-Revoking the principal denies both protocol paths. Modern requests authenticate
-each time and do not depend on a legacy session.
+Revoking the principal denies both protocol paths and closes its active modern
+exchanges without closing another principal's requests. Credential expiry and
+upstream generation changes also invalidate captured request access. Progress is
+suppressed once that access is invalid. Modern requests authenticate each time
+and do not depend on a legacy session. Closing a protocol request does not prove
+that an operating-system command stopped or cancel a durable managed job.
 
 ## Work, cancellation and reconnection
 

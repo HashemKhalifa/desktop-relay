@@ -1,10 +1,15 @@
 import type http from 'node:http';
-import { createMcpHandler, isLegacyRequest, ProtocolError, Server, type McpHttpHandler, type ServerContext } from '@modelcontextprotocol/server';
+import { createMcpHandler, isLegacyRequest, INVALID_REQUEST, ProtocolError, Server, type McpHttpHandler, type ServerContext } from '@modelcontextprotocol/server';
 import { toNodeHandler, toWebRequest } from '@modelcontextprotocol/node';
 import { McpError } from '@modelcontextprotocol/sdk/types.js';
 import { credentialValid, type Credential, type Principal } from './creds.ts';
 import { closeSession, createSession, type Session, type SessionCtx } from './session.ts';
-import { createRelayAccess, createRelayHandlers, relayServerInfo } from './relay-handlers.ts';
+import { createRelayAccess, createRelayHandlers, relayServerInfo, type RelayAccess } from './relay-handlers.ts';
+
+interface ModernExchange {
+  access: RelayAccess;
+  abort: AbortController;
+}
 
 function send(res: http.ServerResponse, status: number, message?: string): void {
   res.writeHead(status, message ? { 'content-type': 'application/json' } : undefined);
@@ -29,7 +34,7 @@ function requestContext(context: ServerContext) {
 }
 
 export function createMcpDispatcher(ctx: SessionCtx) {
-  const activeModern = new Set<McpHttpHandler>();
+  const activeModern = new Map<McpHttpHandler, ModernExchange>();
   let closed = false;
 
   function ownedSession(principal: Principal, id: string | undefined): Session | undefined {
@@ -56,12 +61,25 @@ export function createMcpDispatcher(ctx: SessionCtx) {
     if (req.method !== 'POST') { send(res, 405); return; }
 
     const webRequest = await toWebRequest(req, body);
-    if (!(await isLegacyRequest(webRequest, body))) {
+    const legacy = await isLegacyRequest(webRequest, body);
+    if (closed) { send(res, 503); return; }
+    if (!credentialValid(ctx.storeRef.current, credential.id)) { send(res, 404); return; }
+    if (!legacy) {
       if (sessionId !== undefined) { send(res, 400, 'Modern MCP requests do not use protocol session IDs'); return; }
       const access = createRelayAccess(ctx, principal, credential);
       const handlers = createRelayHandlers(ctx, access);
+      // Own cancellation before the SDK registers its per-request server.
+      const abort = new AbortController();
+      function assertRequestAccess(): void {
+        if (closed || abort.signal.aborted || access.generation !== ctx.upstream.generation || !credentialValid(ctx.storeRef.current, access.credentialId)) {
+          throw new ProtocolError(INVALID_REQUEST, 'request context is no longer valid; reconnect before new work');
+        }
+      }
       const modern = createMcpHandler(() => {
-        const server = new Server(relayServerInfo(ctx), { capabilities: { tools: {}, resources: {} } });
+        assertRequestAccess();
+        const info = relayServerInfo(ctx);
+        assertRequestAccess();
+        const server = new Server(info, { capabilities: { tools: {}, resources: {} } });
         server.setRequestHandler('tools/list', () => modernResult(() => ({ ...handlers.listTools(), ttlMs: 0, cacheScope: 'private' as const })));
         server.setRequestHandler('resources/list', (request, context) => modernResult(async () => ({
           ...await handlers.listResources(request.params, requestContext(context)), ttlMs: 0, cacheScope: 'private' as const,
@@ -76,8 +94,14 @@ export function createMcpDispatcher(ctx: SessionCtx) {
         onerror(error) { ctx.audit('protocol.error', { protocol: '2026-07-28', code: error instanceof ProtocolError ? error.code : 'handler_error' }); },
         logger: { debug() {}, info() {}, warn() {}, error() {} },
       });
-      activeModern.add(modern);
-      try { await toNodeHandler(modern, { onerror() { ctx.audit('protocol.error', { protocol: '2026-07-28', code: 'http_adapter_error' }); } })(req, res, body); }
+      activeModern.set(modern, { access, abort });
+      const nodeHandler = toNodeHandler({
+        fetch(request, options) {
+          const signal = AbortSignal.any([request.signal, abort.signal]);
+          return modern.fetch(new Request(request, { signal }), options);
+        },
+      }, { onerror() { ctx.audit('protocol.error', { protocol: '2026-07-28', code: 'http_adapter_error' }); } });
+      try { await nodeHandler(req, res, body); }
       finally { activeModern.delete(modern); await modern.close(); }
       return;
     }
@@ -97,10 +121,20 @@ export function createMcpDispatcher(ctx: SessionCtx) {
     finally { session.activeRequests--; session.lastActivity = Date.now(); }
   }
 
-  async function close(): Promise<void> {
-    closed = true;
-    await Promise.all([...activeModern].map(handler => handler.close()));
+  function closeInvalidRequests(): void {
+    for (const [handler, { access, abort }] of activeModern) {
+      if (access.generation === ctx.upstream.generation && credentialValid(ctx.storeRef.current, access.credentialId)) continue;
+      abort.abort();
+      void handler.close().catch(() => ctx.audit('protocol.error', { protocol: '2026-07-28', code: 'close_error' }));
+    }
   }
 
-  return { handle, close };
+  async function close(): Promise<void> {
+    closed = true;
+    const exchanges = [...activeModern];
+    for (const [, { abort }] of exchanges) abort.abort();
+    await Promise.all(exchanges.map(([handler]) => handler.close()));
+  }
+
+  return { handle, close, closeInvalidRequests };
 }

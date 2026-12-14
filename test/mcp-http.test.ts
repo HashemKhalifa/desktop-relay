@@ -52,10 +52,11 @@ async function fixture() {
   const tools: Tool[] = ['read_file', 'fixture_effect', 'set_config_value'].map(name => ({ name, inputSchema: { type: 'object' } }));
   upstream.toolInventory = () => tools;
   let afterDispatch: (() => void) | undefined;
+  let afterAdmission: (() => void | Promise<void>) | undefined;
   upstream.getClient = () => ({ generation: upstream.generation, client: {
     async listResources() { return { resources: [{ uri: 'fixture://private', name: 'not advertised' }] }; },
     async readResource() { throw new Error('unadvertised resources must not reach upstream'); },
-    async request(request: CallToolRequest, _schema: unknown, options: { signal: AbortSignal; onprogress?: (value: { progress: number; total: number }) => void }): Promise<CompatibilityCallToolResult> {
+    async request(request: CallToolRequest, _schema: unknown, options: { signal: AbortSignal; onprogress?: (value: { progress: number; total: number; message?: string }) => void }): Promise<CompatibilityCallToolResult> {
       calls.push(request.params.name);
       signals.push(options.signal);
       const mode = request.params.arguments?.mode;
@@ -71,6 +72,7 @@ async function fixture() {
       }
       if (mode === 'fail') throw new McpError(ErrorCode.InvalidParams, 'fixture rejected');
       afterDispatch?.();
+      if (mode === 'progress-after-dispatch') options.onprogress?.({ progress: 1, total: 2, message: 'private-progress-after-invalidation' });
       return { content: [{ type: 'text', text: mode === 'large' ? largeText : 'fixture completed' }] };
     },
   } } as ReturnType<Upstream['getClient']>);
@@ -93,7 +95,9 @@ async function fixture() {
         for await (const chunk of req) chunks.push(Buffer.from(chunk));
         body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       }
-      await dispatcher.handle(req, res, body, auth.principal, auth.credential);
+      const handling = dispatcher.handle(req, res, body, auth.principal, auth.credential);
+      await afterAdmission?.();
+      await handling;
     })().catch(error => { if (!res.headersSent) res.writeHead(500); res.end(String(error)); });
   });
   server.listen(0, '127.0.0.1');
@@ -122,7 +126,8 @@ async function fixture() {
     return { status: response.status, headers: response.headers, messages: messages(text), text };
   }
   return {
-    ctx, store, owner, other, events, calls, signals, upstream, legacy, modern, url,
+    ctx, store, owner, other, events, calls, signals, upstream, legacy, modern, url, dispatcher,
+    onAdmission(callback: (() => void | Promise<void>) | undefined) { afterAdmission = callback; },
     onDispatch(callback: (() => void) | undefined) { afterDispatch = callback; },
     async close() {
       for (const client of clients) await client.close().catch(() => {});
@@ -287,8 +292,10 @@ test('revocation or upstream generation change during work rejects the stale res
     const f = await fixture();
     try {
       f.onDispatch(() => { if (change === 'revoke') creds.revoke(f.store, f.owner.principal.id); else f.upstream.generation++; });
-      const result = await f.modern('tools/call', { name: 'fixture_effect', arguments: {} });
+      const result = await f.modern('tools/call', { name: 'fixture_effect', arguments: { mode: 'progress-after-dispatch' }, _meta: { progressToken: 'invalidated-progress' } });
       assert.match(result.messages[0].error.message, /outcome may be unknown; do not replay/);
+      assert.ok(!result.messages.some(message => message.method === 'notifications/progress'));
+      assert.ok(!result.text.includes('private-progress-after-invalidation'));
       assert.equal(f.calls.length, 1);
       assert.ok(f.events.some(event => event.event === 'tool.error' && event.reason === 'session_changed'));
     } finally { await f.close(); }
@@ -337,4 +344,95 @@ test('saved jobs work through both protocols during warm upstream downtime; cold
     assert.equal(denied.messages[0].error.code, -32601);
     assert.equal(starts, 1);
   } finally { jobs.close(); await f.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
+
+
+test('shutdown or revocation during protocol classification cannot dispatch work afterward', async () => {
+  for (const change of ['close', 'revoke'] as const) {
+    const f = await fixture();
+    try {
+      f.onAdmission(() => {
+        if (change === 'close') return f.dispatcher.close();
+        creds.revoke(f.store, f.owner.principal.id);
+        f.dispatcher.closeInvalidRequests();
+      });
+      const response = await f.modern('tools/call', { name: 'fixture_effect', arguments: {} });
+      assert.equal(response.status, change === 'close' ? 503 : 404);
+      assert.equal(f.calls.length, 0);
+      assert.equal(f.ctx.sessions.size, 0);
+    } finally { await f.close(); }
+  }
+});
+
+test('revocation closes only affected modern requests and keeps durable jobs tracked without replay or cancellation', async () => {
+  const f = await fixture();
+  const second = creds.mint(f.store, { name: 'second owner', kind: 'bearer', tools: 'all', allowSharedHistory: false });
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-protocol-revocation-'));
+  let starts = 0;
+  let cancellations = 0;
+  let releaseStart: () => void = () => {};
+  const execution: JobExecution = { pid: 12345, generation: 1, startedAfter: Date.now(), startedBefore: Date.now() };
+  const jobs = createJobService({ directory, pollIntervalMs: 0, executor: {
+    generation: () => f.upstream.generation,
+    async start() { starts++; await new Promise<void>(resolve => { releaseStart = resolve; }); return { kind: 'started', execution }; },
+    async observe() { return { fromLine: 0, lines: ['durable result'], totalLines: 1, evictedLines: 0, complete: true, exitCode: 0, waitingForInput: false, execution }; },
+    async cancel() { cancellations++; return 'unknown'; },
+  } });
+  f.ctx.jobs = jobs;
+  const inventory = f.upstream.toolInventory();
+  f.upstream.toolInventory = () => [...inventory, ...['start_process', 'read_process_output', 'list_sessions', 'force_terminate'].map(name => ({ name, inputSchema: { type: 'object' as const } }))];
+  const abortOwner = new AbortController();
+  const abortSecond = new AbortController();
+  try {
+    const receipt = await f.modern('tools/call', { name: 'start_relay_job', arguments: { label: 'Durable work', command: 'fixture', requestKey: 'revocation:durable' } });
+    const jobId = receipt.messages[0].result.structuredContent.job.jobId;
+    assert.equal(jobs.get(f.owner.principal.id, { jobId }).state, 'starting');
+    let ownerSettled = false;
+    const ownerCall = f.modern('tools/call', { name: 'fixture_effect', arguments: { mode: 'hold' } }, f.owner.secret, { signal: abortOwner.signal })
+      .catch(() => null).finally(() => { ownerSettled = true; });
+    await until(() => f.signals.length === 1);
+    const secondCall = f.modern('tools/call', { name: 'fixture_effect', arguments: { mode: 'hold' } }, second.secret, { signal: abortSecond.signal }).catch(() => null);
+    await until(() => f.signals.length === 2);
+    creds.revoke(f.store, f.owner.principal.id);
+    f.dispatcher.closeInvalidRequests();
+    await until(() => f.signals[0].aborted && ownerSettled);
+    assert.equal(f.signals[1].aborted, false, 'another principal keeps its own request');
+    const ended = await ownerCall;
+    assert.ok(!ended?.messages.some(message => message.result), 'revoked call returns no result');
+    assert.equal((await f.modern('tools/list', {}, second.secret)).status, 200);
+    assert.equal((await f.modern('tools/list')).status, 404);
+    assert.equal(cancellations, 0, 'request revocation is not operating-system job cancellation');
+    releaseStart();
+    await until(() => jobs.get(f.owner.principal.id, { jobId }).state === 'succeeded');
+    assert.equal(starts, 1);
+    assert.equal(f.calls.length, 2, 'both foreground calls dispatched once');
+    abortSecond.abort();
+    await secondCall;
+  } finally {
+    abortOwner.abort(); abortSecond.abort(); releaseStart();
+    jobs.close(); await f.close(); fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+
+test('shutdown in the modern server factory cannot escape cancellation before SDK registration', async () => {
+  for (const method of ['tools/call', 'server/discover']) {
+    for (const timing of ['inside-factory', 'after-factory'] as const) {
+      const f = await fixture();
+      try {
+        const originalStatus = f.ctx.relayStatus!;
+        let closed: Promise<void> | undefined;
+        f.ctx.relayStatus = tools => {
+          if (timing === 'inside-factory') closed = f.dispatcher.close();
+          else queueMicrotask(() => { closed = f.dispatcher.close(); });
+          return originalStatus(tools);
+        };
+        const response = await f.modern(method, method === 'tools/call' ? { name: 'fixture_effect', arguments: {} } : {});
+        assert.ok(closed);
+        await closed;
+        assert.equal(f.calls.length, 0, 'no effect runs after closure wins the factory race');
+        assert.ok(!response.messages.some(message => message.result), 'SDK-owned discovery also returns no result after closure');
+      } finally { await f.close(); }
+    }
+  }
 });

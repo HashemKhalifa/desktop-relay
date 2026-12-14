@@ -181,6 +181,7 @@ export function createRelayHandlers(ctx: RelayContext, access: RelayAccess, inva
           timeout: ctx.rpcDeadlineMs, maxTotalTimeout: ctx.rpcDeadlineMs, resetTimeoutOnProgress: true,
           signal: extra.signal,
           onprogress: progressToken === undefined ? undefined : progress => {
+            if (!valid() || extra.signal.aborted) return;
             void extra.sendNotification({ method: 'notifications/progress', params: { ...progress, progressToken } }).catch(() => {});
           },
         },

@@ -279,6 +279,7 @@ function applyControl(op: Record<string, unknown>): object {
   const saveAndSwap = () => {
     creds.saveAtomic(cfg.secretsPath, next);
     storeRef.current = next;
+    mcp.closeInvalidRequests();
   };
   switch (op.op) {
     case 'mint': {
@@ -359,6 +360,7 @@ function startControlSocket() {
 
 upstream.onstatechange = (state, generation) => {
   audit('upstream.state', { state, generation });
+  mcp.closeInvalidRequests();
   // Sessions are bound to the child's protocol identity: when it dies every live
   // session is invalid regardless of which generation number is next.
   if (state === 'down' || state === 'dead') {
@@ -380,6 +382,7 @@ setInterval(() => {
     if (!creds.credentialValid(storeRef.current, sess.credentialId)
       || (sess.activeRequests === 0 && Date.now() - sess.lastActivity > 15 * 60_000)) closeSession(ctx, sess);
   }
+  mcp.closeInvalidRequests();
 }, 15_000).unref();
 
 const httpServer = http.createServer((req, res) => {
