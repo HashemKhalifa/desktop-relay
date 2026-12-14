@@ -11,7 +11,13 @@ test('live dashboard binds loopback, authenticates snapshots and rejects foreign
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-dashboard-server-'));
   const auditPath = path.join(directory, 'audit.jsonl');
   fs.writeFileSync(auditPath, JSON.stringify({ ts: new Date().toISOString(), event: 'http.request', route: 'mcp' }) + '\n');
-  const server = startDashboard({ directory, auditPath, port: 0 }, () => ({ upstream: 'running', sessions: 2, activePosts: 0, pid: 123, generation: 1 }));
+  const startedAt = new Date().toISOString();
+  const server = startDashboard({ directory, auditPath, port: 0 }, () => ({
+    upstream: 'running', sessions: 2, activePosts: 0, pid: 123, generation: 1,
+    secret: 'must-hide-secret',
+    jobs: { total: 1, jobs: [{ jobId: 'test-job', label: 'Build documentation', state: 'running', createdAt: startedAt, updatedAt: startedAt, command: 'must-hide-command' }] },
+    operations: { active: [], activeCount: 0, truncated: false },
+  }));
   try {
     await once(server, 'listening');
     const address = server.address();
@@ -36,12 +42,17 @@ test('live dashboard binds loopback, authenticates snapshots and rejects foreign
     assert.equal(snapshot.counts.mcp, 1);
     assert.equal(snapshot.status.sessions, 2);
     assert.equal(snapshot.marker, 'desktop-relay-dashboard');
+    assert.equal(snapshot.status.jobs.jobs[0].label, 'Build documentation');
+    assert.match(snapshot.html, /Build documentation/);
+    assert.ok(!JSON.stringify(snapshot).includes('must-hide-'));
+    assert.equal((await fetch(`${base}/jobs/test-job/cancel`, { method: 'POST', headers: { cookie: cookie.split(';')[0], origin: base } })).status, 405);
     assert.ok(!snapshot.html.includes(key));
     assert.match(response.headers.get('set-cookie')!, /Max-Age=86400/);
     const initial = await (await fetch(`${base}/`)).text();
-    assert.match(initial, /Loading usage/);
+    assert.match(initial, /Loading operations/);
     assert.ok(!initial.includes('data-metric='));
     assert.ok(!initial.includes(key));
+    assert.ok(!initial.includes('Build documentation'));
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve) => server.close(() => resolve()));

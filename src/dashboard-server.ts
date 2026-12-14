@@ -3,10 +3,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { collect, render } from './dashboard.ts';
+import { projectRuntimeStatus, type DashboardRuntimeStatus } from './dashboard-model.ts';
 
-type RuntimeStatus = { upstream: string; sessions: number; activePosts: number; pid: number; generation: number };
-
-export function startDashboard(config: { directory: string; auditPath: string; port: number }, status: () => RuntimeStatus): http.Server {
+export function startDashboard(config: { directory: string; auditPath: string; port: number }, status: () => DashboardRuntimeStatus): http.Server {
   const keyPath = path.join(config.directory, 'dashboard.key');
   if (!fs.existsSync(keyPath)) fs.writeFileSync(keyPath, crypto.randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
   fs.chmodSync(keyPath, 0o600);
@@ -44,7 +43,8 @@ export function startDashboard(config: { directory: string; auditPath: string; p
       const data = await cached.value;
       res.setHeader('set-cookie', sessionCookie);
       const now = new Date();
-      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify({ marker: 'desktop-relay-dashboard', generatedAt: now.toISOString(), status: status(), counts: data.total, html: render(data, now, true) }));
+      const runtime = projectRuntimeStatus(status());
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' }).end(JSON.stringify({ marker: 'desktop-relay-dashboard', generatedAt: now.toISOString(), status: runtime, counts: data.total, html: render(data, now, true, runtime) }));
     })().catch(() => { cached = undefined; if (!res.headersSent) res.writeHead(500); res.end(); });
   });
   server.requestTimeout = 10000;
