@@ -21,7 +21,7 @@ import { relayIcons } from './brand.ts';
 import type { JobService } from './jobs.ts';
 import { availableJobTools, callJobTool, isJobTool } from './job-tools.ts';
 import type { RelayStatus } from './identity.ts';
-import { relayStatusTool, relayStatusResult } from './status-tool.ts';
+import { relayStatusTool, relayStatusResult, withRelayDevice } from './status-tool.ts';
 
 export interface Session {
   id: string | undefined;
@@ -164,8 +164,9 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
       ctx.audit('tool.call', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
       try {
         const result = await callJobTool(ctx.jobs, session.principalId, session.grants, name, req.params.arguments ?? {});
-        ctx.audit('tool.result', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, ...resultBytes(result), isError: result.isError === true });
-        return result;
+        const output = ctx.relayStatus ? withRelayDevice(result, ctx.relayStatus([]).device) : result;
+        ctx.audit('tool.result', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, ...resultBytes(output), isError: output.isError === true });
+        return output;
       } catch (error) {
         ctx.audit('tool.error', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, reason: 'request_failed' });
         throw error;
@@ -188,8 +189,8 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     }
     if (name === relayStatusTool.name && ctx.relayStatus) {
       const output = relayStatusResult(req.params.arguments ?? {}, ctx.relayStatus(availableSessionTools(ctx, session.grants).map(tool => tool.name)));
-      ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
-      ctx.audit('tool.result', { principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ...resultBytes(output), isError: false });
+      ctx.audit('tool.call', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
+      ctx.audit('tool.result', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: 0, ...resultBytes(output), isError: false });
       return output;
     }
     if (previewing) {

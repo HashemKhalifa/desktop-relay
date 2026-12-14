@@ -101,7 +101,8 @@ export function projectRuntimeStatus(input: unknown): DashboardRuntimeStatus {
   }
   const device = object(value.device);
   const deviceId = text(device.deviceId, 128);
-  const displayName = text(device.displayName, 80);
+  const displayName = typeof device.displayName === 'string' && [...device.displayName].length <= 80
+    ? text(device.displayName, 160) : undefined;
   if (deviceId && displayName) status.device = { deviceId, displayName };
   if (value.scope === 'this-relay' && value.reportedDeviceCount === 1) {
     status.scope = 'this-relay';
