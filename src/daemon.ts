@@ -427,9 +427,10 @@ let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
-  jobs.close();
+  const jobsClosed = jobs.close();
   for (const sess of [...sessions.values()]) closeSession(ctx, sess);
   await upstream.stop();
+  await jobsClosed.catch((error) => console.error('job store shutdown:', error.message));
   httpServer.close();
   controlServer.close();
   dashboardServer.close();

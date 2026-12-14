@@ -45,6 +45,12 @@ Within retained history, submitting the same key and command returns the same
 job, including a failed or uncertain job. A different command or shell with that
 key returns a conflict. Keys are scoped to an authenticated principal.
 
+If saving the initial receipt fails, the command is not submitted. Relay keeps
+that key reserved in memory and attempts to save the rejection, including when
+the rename succeeded but the following directory sync failed. Query the original
+key before retrying. Storage that cannot save any record cannot preserve a new
+reservation across a crash; no command is dispatched from that failed reservation.
+
 After losing a response, query `get_relay_job` with the original `requestKey`.
 Never infer that a command did not run from a disconnected request, missing
 output, or an expired record. Keys cease deduplicating when their records expire
@@ -86,7 +92,7 @@ the command succeeded or stopped.
 | `cancelling` | Explicit cancellation is pending. |
 | `succeeded` / `failed` | The process's completion framing supplied an exit outcome. |
 | `cancelled` | Upstream acknowledged termination and a fresh inventory showed the owned session absent. |
-| `rejected` | Upstream explicitly refused the command before execution. |
+| `rejected` | Relay could not save the receipt, or upstream refused the command before execution. |
 | `outcome_unknown` | Submission or observation could not establish the outcome. |
 | `tracking_lost` | The owner generation changed, identity disagreed, or tracking was lost. |
 
@@ -146,7 +152,32 @@ The optional `jobs` configuration accepts `directory` (absolute path),
 `pollIntervalMs`. Values are validated at startup. A zero polling interval is
 available for deterministic tests; ordinary installations should keep polling
 enabled. Corrupt records fail closed rather than silently discarding submission
-keys.
+keys. Duplicate retained principal/key pairs also fail closed.
+
+A local process lease exclusively owns the directory before any history scan,
+reconciliation, cleanup or submission. Another service cannot open the same
+store, even in the same process. The private claim contains an owner token, PID
+and host identity; it is not exposed in job summaries. Recovery is allowed only
+for a same-host owner whose PID is confirmed absent by the operating system.
+An alive or reused PID, unknown permission result, foreign host, malformed claim
+or incomplete acquisition guard blocks startup. Lock age never proves an owner
+dead. Use a directory local to one host; this is not a distributed-filesystem
+lease.
+
+A short-lived acquisition guard serializes creation and stale-owner recovery.
+If the acquiring process crashes before removing that guard, startup preserves
+it for explicit local reconciliation after establishing that no writer remains.
+Graceful shutdown stops admission and collection, waits for all accepted
+submission/observation/cancellation callbacks, then releases only its own claim.
+It does not terminate jobs merely to release the lease.
+
+Record writes remove temporary files on write, sync and rename failures. After
+ownership is established, startup removes only recognized regular temporary
+record files and UUID-named logs without a corresponding valid record. Other
+files and symlinks are preserved. Cleanup counts and bytes are audited. Pruning
+removes saved logs before metadata so interruption leaves a receipt to reconcile;
+missing collected text is reported as a log gap, without changing an observed
+execution outcome.
 
 Relay/Commander restart does not preserve execution tracking. Unfinished records
 become `tracking_lost`; previously observed outcomes and saved text are retained.
@@ -163,7 +194,10 @@ future transport or owner can reuse the public job contract.
 
 Run `pnpm check`. The job tests cover submission conflicts, independent readers,
 partial lines, eviction/retention, unknown outcomes, ownership, permissions,
-cancellation identity, and output pretending to be wrapper/status text.
+cancellation identity, and output pretending to be wrapper/status text. Storage
+tests cover competing live writers, concurrent stale-claim recovery, uncertain
+ownership, shutdown with pending callbacks, temporary-file cleanup, interrupted
+pruning and a post-publication sync failure without duplicate submission.
 
 `test/jobs-runtime.test.ts` also starts an isolated Relay and the real pinned
 Commander handlers with temporary configuration and loopback ports. It checks

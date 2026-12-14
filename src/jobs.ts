@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { acquireJobStoreLease, cleanupJobArtifacts, JOB_RECORD_NAME, writeJobRecord } from './job-store.ts';
 
 export type JobState = 'starting' | 'running' | 'waiting_for_input' | 'cancelling'
   | 'succeeded' | 'failed' | 'cancelled' | 'rejected' | 'tracking_lost' | 'outcome_unknown';
@@ -86,7 +87,7 @@ export interface JobService {
   cancel(principalId: string, jobId: string): Promise<JobSummary>;
   snapshot(): { total: number; jobs: JobSummary[] };
   upstreamLost(): void;
-  close(): void;
+  close(): Promise<void>;
   collect(): Promise<void>;
 }
 
@@ -127,25 +128,6 @@ function boundedInteger(value: number, name: string, min: number, max: number): 
   return value;
 }
 
-function writeRecord(directory: string, record: JobRecord): void {
-  const filename = path.join(directory, record.jobId + '.json');
-  const temporary = filename + '.' + crypto.randomUUID() + '.tmp';
-  const descriptor = fs.openSync(temporary, 'wx', 0o600);
-  try {
-    fs.writeFileSync(descriptor, JSON.stringify(record));
-    fs.fsyncSync(descriptor);
-  } finally { fs.closeSync(descriptor); }
-  try {
-    fs.renameSync(temporary, filename);
-    if (process.platform !== 'win32') {
-      const parent = fs.openSync(directory, 'r');
-      try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
-    }
-  } finally {
-    if (fs.existsSync(temporary)) fs.unlinkSync(temporary);
-  }
-}
-
 function readRecord(filename: string): JobRecord {
   const record = JSON.parse(fs.readFileSync(filename, 'utf8')) as JobRecord;
   if (record.version !== 1 || !UUID.test(record.jobId) || path.basename(filename) !== record.jobId + '.json'
@@ -173,36 +155,53 @@ export function createJobService(options: JobServiceOptions): JobService {
   const intervalMs = boundedInteger(options.pollIntervalMs ?? 2000, 'pollIntervalMs', 0, 60_000);
   const records = new Map<string, JobRecord>();
   const pending = new Map<string, Promise<void>>();
+  const launching = new Map<string, Promise<void>>();
   const cancelling = new Map<string, Promise<JobSummary>>();
   let stopped = false;
+  let closing: Promise<void> | undefined;
+  const lease = acquireJobStoreLease(directory);
 
-  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-  fs.chmodSync(directory, 0o700);
-  for (const filename of fs.readdirSync(directory).filter(name => name.endsWith('.json'))) {
-    const record = readRecord(path.join(directory, filename));
-    const logPath = path.join(directory, record.jobId + '.log');
-    const size = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
-    if (size > maxLogBytes) throw new Error('Managed job log exceeds configured limit');
-    record.log.bytes = size;
-    if (!record.closedAt) {
-      if (hasObservedOutcome(record.state)) {
-        record.log.hasGaps = true;
-        record.message = 'Relay restarted after the observed outcome; remaining output collection was interrupted.';
-      } else {
-        record.state = 'tracking_lost';
-        record.message = 'Relay restarted. Execution outcome is unknown; do not replay this submission.';
+  try {
+    const keys = new Set<string>();
+    for (const filename of fs.readdirSync(directory).filter(name => JOB_RECORD_NAME.test(name))) {
+      const recordPath = path.join(directory, filename);
+      if (!fs.lstatSync(recordPath).isFile()) throw new Error('Unrecognized managed job record');
+      const record = readRecord(recordPath);
+      const key = JSON.stringify([record.principalId, record.requestKey]);
+      if (keys.has(key)) throw new Error('Managed job history contains duplicate submission keys; reconcile the records before starting');
+      keys.add(key);
+      const logPath = path.join(directory, record.jobId + '.log');
+      const size = fs.existsSync(logPath) ? fs.statSync(logPath).size : 0;
+      if (size > maxLogBytes) throw new Error('Managed job log exceeds configured limit');
+      let changed = size !== record.log.bytes;
+      if (size < record.log.bytes) record.log.hasGaps = true;
+      record.log.bytes = size;
+      if (!record.closedAt) {
+        if (hasObservedOutcome(record.state)) {
+          record.log.hasGaps = true;
+          record.message = 'Relay restarted after the observed outcome; remaining output collection was interrupted.';
+        } else {
+          record.state = 'tracking_lost';
+          record.message = 'Relay restarted. Execution outcome is unknown; do not replay this submission.';
+        }
+        record.updatedAt = new Date(now()).toISOString();
+        record.closedAt = record.updatedAt;
+        record.log.collectionStopped = true;
+        changed = true;
       }
-      record.updatedAt = new Date(now()).toISOString();
-      record.closedAt = record.updatedAt;
-      record.log.collectionStopped = true;
-      writeRecord(directory, record);
+      if (changed) writeJobRecord(directory, record, lease);
+      records.set(record.jobId, record);
     }
-    records.set(record.jobId, record);
+    const cleanup = cleanupJobArtifacts(directory, new Set(records.keys()), lease);
+    if (cleanup.temporaryFiles || cleanup.orphanLogs) options.audit?.('job.store_cleanup', cleanup);
+  } catch (error) {
+    lease.release();
+    throw error;
   }
 
   function persist(record: JobRecord): void {
     record.updatedAt = new Date(now()).toISOString();
-    writeRecord(directory, record);
+    writeJobRecord(directory, record, lease);
   }
 
   function transition(record: JobRecord, state: JobState, message?: string): void {
@@ -230,20 +229,24 @@ export function createJobService(options: JobServiceOptions): JobService {
   }
 
   function prune(makeRoom = false): void {
+    lease.assertOwned();
     const removable = [...records.values()].filter(record => record.closedAt)
       .sort((a, b) => Date.parse(a.closedAt!) - Date.parse(b.closedAt!));
     for (const record of removable) {
       const retainedLimit = makeRoom ? maxJobs - 1 : maxJobs;
       if (now() - Date.parse(record.closedAt!) < retentionMs && records.size <= retainedLimit) continue;
-      for (const extension of ['json', 'log']) {
-        const filename = path.join(directory, record.jobId + '.' + extension);
-        if (fs.existsSync(filename)) fs.unlinkSync(filename);
-      }
+      const logPath = path.join(directory, record.jobId + '.log');
+      if (fs.existsSync(logPath)) fs.unlinkSync(logPath);
+      if (record.log.bytes) record.log.hasGaps = true;
+      record.log.bytes = 0;
+      const recordPath = path.join(directory, record.jobId + '.json');
+      if (fs.existsSync(recordPath)) fs.unlinkSync(recordPath);
       records.delete(record.jobId);
     }
   }
 
-  prune();
+  try { prune(); }
+  catch (error) { lease.release(); throw error; }
 
   function owned(principalId: string, lookup: { jobId?: string; requestKey?: string }): JobRecord {
     if (Boolean(lookup.jobId) === Boolean(lookup.requestKey)) throw jobError('invalid_arguments', 'Provide exactly one jobId or requestKey');
@@ -255,6 +258,7 @@ export function createJobService(options: JobServiceOptions): JobService {
 
   function append(record: JobRecord, text: string): void {
     if (!text || record.log.limited) return;
+    lease.assertOwned();
     const bytes = Buffer.from(text);
     let count = Math.min(bytes.length, maxLogBytes - record.log.bytes);
     while (count > 0 && count < bytes.length && (bytes[count] & 0xc0) === 0x80) count--;
@@ -410,18 +414,29 @@ export function createJobService(options: JobServiceOptions): JobService {
       log: { bytes: 0, limited: false, hasGaps: false, collectionStopped: false },
       line: 0, openLine: '', evictedLines: 0, cancelRequested: false,
     };
-    writeRecord(directory, record);
     records.set(record.jobId, record);
-    options.audit?.('job.created', { jobId: record.jobId, principalId });
-    void launch(record, { command: input.command, shell: input.shell }).catch(() => {
+    try { writeJobRecord(directory, record, lease); }
+    catch {
+      record.state = 'rejected';
+      record.finishedAt = timestamp;
+      record.closedAt = timestamp;
+      record.log.collectionStopped = true;
+      record.message = 'The receipt could not be synchronized. No command was submitted; this request key remains reserved.';
+      try { writeJobRecord(directory, record, lease); } catch { /* Preserve the in-memory reservation even when storage is unavailable. */ }
       options.audit?.('job.persistence_error', { jobId: record.jobId, principalId });
-    });
+      throw jobError('persistence_failed', 'Could not save the job receipt. No command was submitted; look up this requestKey before retrying.');
+    }
+    options.audit?.('job.created', { jobId: record.jobId, principalId });
+    const work = launch(record, { command: input.command, shell: input.shell }).catch(() => {
+      options.audit?.('job.persistence_error', { jobId: record.jobId, principalId });
+    }).finally(() => launching.delete(record.jobId));
+    launching.set(record.jobId, work);
     return summary(record);
   }
 
   async function cancel(principalId: string, jobId: string): Promise<JobSummary> {
     const record = owned(principalId, { jobId });
-    if (record.closedAt || hasObservedOutcome(record.state)) return summary(record);
+    if (stopped || record.closedAt || hasObservedOutcome(record.state)) return summary(record);
     const existing = cancelling.get(jobId);
     if (existing) return existing;
     record.cancelRequested = true;
@@ -445,7 +460,7 @@ export function createJobService(options: JobServiceOptions): JobService {
           loseTracking(record, 'Could not confirm termination of the owned process. No additional termination was attempted.');
         }
       } catch {
-        if (!record.closedAt) loseTracking(record, 'Termination outcome is unknown. The command was not replayed.');
+        if (!record.closedAt && !stopped) loseTracking(record, 'Termination outcome is unknown. The command was not replayed.');
       }
       return summary(record);
     })().finally(() => cancelling.delete(jobId));
@@ -466,11 +481,15 @@ export function createJobService(options: JobServiceOptions): JobService {
     await Promise.allSettled(Array.from({ length: Math.min(4, candidates.length) }, async () => {
       while (next < candidates.length) await collectOne(candidates[next++]);
     }));
-    prune();
+    if (!stopped) prune();
+  }
+
+  function stopTracking(): void {
+    for (const record of records.values()) loseTracking(record, 'The process owner stopped. Execution outcome is unknown; do not replay this submission.');
   }
 
   function upstreamLost(): void {
-    for (const record of records.values()) loseTracking(record, 'The process owner stopped. Execution outcome is unknown; do not replay this submission.');
+    if (!stopped) stopTracking();
   }
 
   const timer = intervalMs ? setInterval(() => void collect().catch(() => {}), intervalMs) : undefined;
@@ -500,10 +519,17 @@ export function createJobService(options: JobServiceOptions): JobService {
       return { job: summary(record), cursor, nextCursor: end, text: bytes.subarray(cursor, end).toString('utf8'), hasMore: end < bytes.length };
     },
     close() {
+      if (closing) return closing;
       if (timer) clearInterval(timer);
-      if (stopped) return;
       stopped = true;
-      upstreamLost();
+      let trackingError: unknown;
+      try { stopTracking(); } catch (error) { trackingError = error; }
+      closing = (async () => {
+        await Promise.allSettled([...launching.values(), ...pending.values(), ...cancelling.values()]);
+        if (!lease.release()) options.audit?.('job.store_ownership_lost', {});
+        if (trackingError) throw trackingError;
+      })();
+      return closing;
     },
   };
   return service;

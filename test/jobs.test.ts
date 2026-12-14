@@ -28,7 +28,7 @@ function fixture(overrides: Partial<JobExecutor> = {}, options: Partial<JobServi
   return { directory, executor, service, starts: () => starts, cancels: () => cancels,
     observe(value: Partial<JobObservation>) { observation = value; },
     generation(value: number) { generation = value; },
-    cleanup() { service.close(); fs.rmSync(directory, { recursive: true, force: true }); } };
+    async cleanup() { await service.close(); fs.rmSync(directory, { recursive: true, force: true }); } };
 }
 
 async function settle(check: () => boolean): Promise<void> {
@@ -63,7 +63,7 @@ test('submission key is reserved before dispatch, scoped to principal, and rejec
     assert.equal(fs.statSync(f.directory).mode & 0o777, 0o700);
     assert.equal('pid' in first, false);
     assert.equal('principalId' in f.service.snapshot().jobs[0], false);
-  } finally { f.cleanup(); }
+  } finally { await f.cleanup(); }
 });
 
 test('readers keep independent byte cursors while unfinished lines grow without duplication', async () => {
@@ -92,7 +92,7 @@ test('readers keep independent byte cursors while unfinished lines grow without 
     assert.deepEqual(f.service.readOperatorLog(job.jobId), before);
     assert.throws(() => f.service.readOperatorLog('../not-a-job'), /not found/);
     assert.deepEqual(f.service.readLog('a', job.jobId), before);
-  } finally { f.cleanup(); }
+  } finally { await f.cleanup(); }
 });
 
 test('buffer loss and log limits are explicit and retained log positions remain stable', async () => {
@@ -110,7 +110,7 @@ test('buffer loss and log limits are explicit and retained log positions remain 
     const record = JSON.parse(fs.readFileSync(path.join(f.directory, job.jobId + '.json'), 'utf8'));
     assert.equal(record.openLine, '');
     assert.equal(fs.statSync(path.join(f.directory, job.jobId + '.log')).size, page.nextCursor);
-  } finally { f.cleanup(); }
+  } finally { await f.cleanup(); }
 });
 
 test('unknown submissions are never replayed and restart preserves the scoped receipt', async () => {
@@ -120,14 +120,14 @@ test('unknown submissions are never replayed and restart preserves the scoped re
     const job = f.service.start('a', input);
     await settle(() => f.service.get('a', { jobId: job.jobId }).state === 'outcome_unknown');
     assert.equal(f.service.start('a', input).jobId, job.jobId);
-    f.service.close();
+    await f.service.close();
     const recovered = createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 });
     try {
       assert.equal(recovered.start('a', input).jobId, job.jobId);
       assert.equal(recovered.get('a', { requestKey: input.requestKey }).state, 'outcome_unknown');
       assert.equal(starts, 1);
-    } finally { recovered.close(); }
-  } finally { f.cleanup(); }
+    } finally { await recovered.close(); }
+  } finally { await f.cleanup(); }
 });
 
 test('upstream change and restart mark unfinished work tracking_lost without killing or replaying it', async () => {
@@ -140,14 +140,14 @@ test('upstream change and restart mark unfinished work tracking_lost without kil
     assert.equal(f.service.get('a', { jobId: job.jobId }).state, 'tracking_lost');
     await f.service.cancel('a', job.jobId);
     assert.equal(f.cancels(), 0);
-    f.service.close();
+    await f.service.close();
     const recovered = createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 });
     try {
       assert.equal(recovered.get('a', { jobId: job.jobId }).state, 'tracking_lost');
       assert.equal(recovered.start('a', input).jobId, job.jobId);
       assert.equal(f.starts(), 1);
-    } finally { recovered.close(); }
-  } finally { f.cleanup(); }
+    } finally { await recovered.close(); }
+  } finally { await f.cleanup(); }
 });
 
 test('observed success is preserved when only remaining log collection is interrupted', async () => {
@@ -156,7 +156,7 @@ test('observed success is preserved when only remaining log collection is interr
     f.observe({ fromLine: 0, lines: ['done'], totalLines: 1, complete: true, exitCode: 0 });
     const job = f.service.start('a', input);
     await settle(() => f.service.get('a', { jobId: job.jobId }).state === 'succeeded');
-    f.service.close();
+    await f.service.close();
     const filename = path.join(f.directory, job.jobId + '.json');
     const record = JSON.parse(fs.readFileSync(filename, 'utf8'));
     delete record.closedAt;
@@ -167,8 +167,8 @@ test('observed success is preserved when only remaining log collection is interr
       assert.equal(current.state, 'succeeded');
       assert.equal(current.log.hasGaps, true);
       assert.equal(current.log.collectionStopped, true);
-    } finally { recovered.close(); }
-  } finally { f.cleanup(); }
+    } finally { await recovered.close(); }
+  } finally { await f.cleanup(); }
 });
 
 test('explicit cancellation confirms termination and does not change a naturally completed outcome', async () => {
@@ -182,7 +182,7 @@ test('explicit cancellation confirms termination and does not change a naturally
     assert.equal(f.cancels(), 1);
     await f.service.cancel('a', job.jobId);
     assert.equal(f.cancels(), 1);
-  } finally { f.cleanup(); }
+  } finally { await f.cleanup(); }
 
   const ended = fixture({ async cancel() { return 'already_finished'; } });
   try {
@@ -190,7 +190,7 @@ test('explicit cancellation confirms termination and does not change a naturally
     await settle(() => ended.service.get('a', { jobId: job.jobId }).state === 'running');
     ended.observe({ complete: true, exitCode: 0 });
     assert.equal((await ended.service.cancel('a', job.jobId)).state, 'succeeded');
-  } finally { ended.cleanup(); }
+  } finally { await ended.cleanup(); }
 });
 
 test('cancel requested before submission response terminates once a verified handle arrives', async () => {
@@ -203,7 +203,7 @@ test('cancel requested before submission response terminates once a verified han
     release!({ kind: 'started', execution: { pid: 1, generation: 1, startedAfter: Date.now(), startedBefore: Date.now() } });
     await settle(() => f.service.get('a', { jobId: job.jobId }).state === 'cancelled');
     assert.equal(f.cancels(), 1);
-  } finally { f.cleanup(); }
+  } finally { await f.cleanup(); }
 });
 
 test('retention is bounded and active capacity refuses new work before dispatch', async () => {
@@ -221,7 +221,7 @@ test('retention is bounded and active capacity refuses new work before dispatch'
     assert.throws(() => f.service.get('a', { jobId: first.jobId }), /not found/);
     await settle(() => f.service.get('a', { jobId: third.jobId }).state === 'succeeded');
     assert.equal(fs.readdirSync(f.directory).filter(name => name.endsWith('.json')).length, 2);
-  } finally { f.cleanup(); }
+  } finally { await f.cleanup(); }
 });
 
 test('native tools check grants before lookup and expose a log body only once', async () => {
@@ -241,5 +241,166 @@ test('native tools check grants before lookup and expose a log body only once', 
     assert.equal('text' in result.structuredContent!, false);
     assert.equal(result.structuredContent?.bytesReturned, 13);
     await assert.rejects(() => callJobTool(f.service, 'a', grants, 'start_relay_job', { ...input, origin: 'ui' }), /Unknown managed job argument/);
-  } finally { f.cleanup(); }
+  } finally { await f.cleanup(); }
+});
+
+
+test('a second service cannot reconcile, clean or dispatch in a live writer store', async () => {
+  const f = fixture();
+  let recovered: ReturnType<typeof createJobService> | undefined;
+  try {
+    const job = f.service.start('a', input);
+    await settle(() => f.service.get('a', { jobId: job.jobId }).state === 'running');
+    const before = fs.readFileSync(path.join(f.directory, job.jobId + '.json'), 'utf8');
+    const orphan = path.join(f.directory, '00000000-0000-0000-0000-000000000001.log');
+    const temporary = path.join(f.directory, '00000000-0000-0000-0000-000000000002.json.00000000-0000-0000-0000-000000000003.tmp');
+    fs.writeFileSync(orphan, 'orphan');
+    fs.writeFileSync(temporary, 'partial');
+    fs.writeFileSync(path.join(f.directory, 'notes.json'), 'preserve');
+    assert.throws(() => createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 }), /live writer/);
+    assert.equal(fs.readFileSync(path.join(f.directory, job.jobId + '.json'), 'utf8'), before);
+    assert.equal(fs.existsSync(orphan), true);
+    assert.equal(fs.existsSync(temporary), true);
+    assert.equal(f.service.start('a', input).jobId, job.jobId);
+    assert.equal(f.starts(), 1);
+    await f.service.close();
+    recovered = createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 });
+    assert.equal(fs.existsSync(orphan), false);
+    assert.equal(fs.existsSync(temporary), false);
+    assert.equal(fs.existsSync(path.join(f.directory, 'notes.json')), true);
+    assert.equal(recovered.start('a', input).jobId, job.jobId);
+    assert.equal(recovered.get('a', { jobId: job.jobId }).state, 'tracking_lost');
+    assert.equal(f.starts(), 1);
+  } finally { await recovered?.close(); await f.cleanup(); }
+});
+
+test('close is idempotent and holds ownership until accepted launch callbacks settle', async () => {
+  let release: (value: Awaited<ReturnType<JobExecutor['start']>>) => void;
+  const f = fixture({ start: () => new Promise(resolve => { release = resolve; }) });
+  let recovered: ReturnType<typeof createJobService> | undefined;
+  try {
+    const job = f.service.start('a', input);
+    const closing = f.service.close();
+    assert.equal(f.service.close(), closing);
+    assert.throws(() => createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 }), /live writer/);
+    release!({ kind: 'started', execution: { pid: 1, generation: 1, startedAfter: Date.now(), startedBefore: Date.now() } });
+    await closing;
+    recovered = createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 });
+    const saved = fs.readFileSync(path.join(f.directory, job.jobId + '.json'), 'utf8');
+    f.service.upstreamLost();
+    await f.service.collect();
+    await f.service.cancel('a', job.jobId);
+    assert.equal(fs.readFileSync(path.join(f.directory, job.jobId + '.json'), 'utf8'), saved);
+    assert.equal(recovered.start('a', input).jobId, job.jobId);
+    assert.equal(recovered.get('a', { jobId: job.jobId }).state, 'tracking_lost');
+  } finally { await recovered?.close(); await f.cleanup(); }
+});
+
+test('close holds ownership through outstanding collector and cancellation responses', async t => {
+  for (const operation of ['observe', 'cancel'] as const) {
+    await t.test(operation, async () => {
+      let release: () => void = () => {};
+      let entered = false;
+      const overrides: Partial<JobExecutor> = operation === 'observe'
+        ? { observe: (execution, cursor) => new Promise(resolve => {
+          entered = true;
+          release = () => resolve({ execution, fromLine: cursor.line, lines: ['late'], totalLines: cursor.line + 1,
+            evictedLines: cursor.evictedLines, complete: true, waitingForInput: false, exitCode: 0 });
+        }) }
+        : { cancel: () => new Promise(resolve => { entered = true; release = () => resolve('terminated'); }) };
+      const f = fixture(overrides);
+      let recovered: ReturnType<typeof createJobService> | undefined;
+      try {
+        const job = f.service.start('a', input);
+        await settle(() => f.service.get('a', { jobId: job.jobId }).state === 'running');
+        const cancelling = operation === 'cancel' ? f.service.cancel('a', job.jobId) : undefined;
+        await settle(() => entered);
+        const closing = f.service.close();
+        assert.throws(() => createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 }), /live writer/);
+        release();
+        await cancelling;
+        await closing;
+        recovered = createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 });
+        assert.equal(recovered.get('a', { jobId: job.jobId }).state, 'tracking_lost');
+        assert.equal(recovered.readLog('a', job.jobId).text, '');
+      } finally { release(); await recovered?.close(); await f.cleanup(); }
+    });
+  }
+});
+
+test('failed startup releases only its own writer claim', async () => {
+  const store = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-job-corrupt-test-'));
+  const filename = path.join(store, '00000000-0000-0000-0000-000000000001.json');
+  fs.writeFileSync(filename, '{}');
+  const executor: JobExecutor = {
+    generation: () => 1,
+    async start() { throw new Error('must not dispatch'); },
+    async observe() { throw new Error('must not observe'); },
+    async cancel() { throw new Error('must not cancel'); },
+  };
+  let service: ReturnType<typeof createJobService> | undefined;
+  try {
+    assert.throws(() => createJobService({ directory: store, executor, pollIntervalMs: 0 }), /Invalid managed job record/);
+    assert.equal(fs.existsSync(path.join(store, '.writer-lock')), false);
+    fs.unlinkSync(filename);
+    service = createJobService({ directory: store, executor, pollIntervalMs: 0 });
+    assert.equal(service.snapshot().total, 0);
+  } finally { await service?.close(); fs.rmSync(store, { recursive: true, force: true }); }
+});
+
+test('post-publication directory fsync failure keeps one reserved key without dispatch on retry or reopen', async t => {
+  const f = fixture();
+  let recovered: ReturnType<typeof createJobService> | undefined;
+  const sync = fs.fsyncSync;
+  try {
+    const fault = t.mock.method(fs, 'fsyncSync', descriptor => {
+      if (fs.fstatSync(descriptor).isDirectory()) throw new Error('injected directory fsync failure');
+      return sync(descriptor);
+    });
+    assert.throws(() => f.service.start('a', input), /No command was submitted/);
+    const reserved = f.service.get('a', { requestKey: input.requestKey });
+    assert.equal(reserved.state, 'rejected');
+    assert.equal(f.service.start('a', input).jobId, reserved.jobId);
+    assert.equal(f.starts(), 0);
+    assert.equal(fs.readdirSync(f.directory).filter(name => name.endsWith('.json')).length, 1);
+    assert.equal(fs.readdirSync(f.directory).some(name => name.endsWith('.tmp')), false);
+    fault.mock.restore();
+    await f.service.close();
+    recovered = createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 });
+    assert.equal(recovered.start('a', input).jobId, reserved.jobId);
+    assert.equal(recovered.snapshot().total, 1);
+    assert.equal(f.starts(), 0);
+  } finally { t.mock.restoreAll(); await recovered?.close(); await f.cleanup(); }
+});
+
+test('interrupted pruning removes logs before metadata and restart marks missing text honestly', async t => {
+  const f = fixture({}, { maxJobs: 1 });
+  let recovered: ReturnType<typeof createJobService> | undefined;
+  const unlink = fs.unlinkSync;
+  try {
+    f.observe({ fromLine: 0, lines: ['saved'], totalLines: 1, complete: true, exitCode: 0 });
+    const job = f.service.start('a', input);
+    await settle(() => f.service.get('a', { jobId: job.jobId }).log.collectionStopped);
+    const recordPath = path.join(f.directory, job.jobId + '.json');
+    const logPath = path.join(f.directory, job.jobId + '.log');
+    const fault = t.mock.method(fs, 'unlinkSync', filename => {
+      if (filename === recordPath) throw new Error('injected metadata removal failure');
+      return unlink(filename);
+    });
+    assert.throws(() => f.service.start('a', { ...input, requestKey: 'second' }), /metadata removal/);
+    assert.equal(f.starts(), 1);
+    assert.equal(fs.existsSync(logPath), false);
+    assert.equal(fs.existsSync(recordPath), true);
+    assert.equal(f.service.readLog('a', job.jobId).text, '');
+    assert.equal(f.service.get('a', { jobId: job.jobId }).log.hasGaps, true);
+    fault.mock.restore();
+    await f.service.close();
+    recovered = createJobService({ directory: f.directory, executor: f.executor, pollIntervalMs: 0 });
+    const record = recovered.get('a', { jobId: job.jobId });
+    assert.equal(record.state, 'succeeded');
+    assert.equal(record.log.bytes, 0);
+    assert.equal(record.log.hasGaps, true);
+    assert.equal(recovered.start('a', input).jobId, job.jobId);
+    assert.equal(f.starts(), 1);
+  } finally { t.mock.restoreAll(); await recovered?.close(); await f.cleanup(); }
 });
