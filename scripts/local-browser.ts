@@ -80,26 +80,35 @@ export async function withBrowserLock<T>(directory: string, operation: () => Pro
     }
     throw error;
   }
+  const token = randomUUID();
+  async function ownsLock(): Promise<boolean> {
+    const owner = await readFile(join(lock, 'owner.json'), 'utf8').then(JSON.parse).catch(() => null);
+    return owner?.token === token;
+  }
   let releaseLock = true;
   try {
     await writeFile(join(lock, 'owner.json'), JSON.stringify({
       pid: process.pid,
       startedAt: new Date().toISOString(),
+      owner: 'local-browser-helper',
+      token,
     }), { mode: 0o600 });
     return await operation();
   } catch (error) {
     if (hasUnknownOutcome(error)) {
       releaseLock = false;
-      await writeFile(join(lock, 'recovery.json'), JSON.stringify({
-        status: 'outcome_unknown',
-        recovery: 'required',
-        recordedAt: new Date().toISOString(),
-        message: error.message,
-      }), { mode: 0o600 }).catch(() => undefined);
+      if (await ownsLock()) {
+        await writeFile(join(lock, 'recovery.json'), JSON.stringify({
+          status: 'outcome_unknown',
+          recovery: 'required',
+          recordedAt: new Date().toISOString(),
+          message: error.message,
+        }), { mode: 0o600 }).catch(() => undefined);
+      }
     }
     throw error;
   } finally {
-    if (releaseLock) await rm(lock, { recursive: true, force: true });
+    if (releaseLock && await ownsLock()) await rm(lock, { recursive: true, force: true });
   }
 }
 
@@ -125,6 +134,10 @@ export function parseBrowserReply(output: string, operation: string, exitCode = 
   if (reply.code === 'outcome_unknown') throw createOutcomeUnknownError(operation);
   if (!reply.success) {
     if (reply.error != null && typeof reply.error !== 'string') throw createOutcomeUnknownError(operation);
+    if (operation === 'wait' && exitCode === 1 && reply.code === undefined && reply.data == null &&
+        /^(?:Wait timed out after \d+ms|Timed out after \d+ms waiting for load state '(?:load|domcontentloaded|networkidle)')$/.test(reply.error ?? '')) {
+      throw Object.assign(new Error('BROWSER_WAIT_TIMEOUT: ' + reply.error), { code: 'BROWSER_WAIT_TIMEOUT' });
+    }
     if (/timeout|timed\s*out|connection (?:closed|reset|lost)|broken pipe|unexpected eof|socket.{0,30}(?:closed|reset|failed)/i.test(reply.error ?? '')) {
       throw createOutcomeUnknownError(operation);
     }
@@ -207,7 +220,7 @@ export async function inspectPage(request: PageRequest, base: string): Promise<R
       }
       browserCommand(base, ['fill', input, '--', request.value]);
       browserCommand(base, ['click', submit]);
-      browserCommand(base, ['wait', '--load', 'domcontentloaded']);
+      browserCommand(base, ['wait', '--load', 'domcontentloaded', '--timeout', '25000']);
       navigation = browserCommand(base, ['get', 'url']);
     }
     const page = browserCommand(base, ['snapshot', '-u']);

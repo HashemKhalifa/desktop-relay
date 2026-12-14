@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -147,4 +147,81 @@ test('the observed eBay error page requires attention without treating matching 
   assert.equal(classifyPage('https://www.ebay.de/itm/123', 'Error Page | eBay', snapshot), 'needs_attention');
   assert.equal(classifyPage('https://www.ebay.de/itm/123', 'iPhone 17 Pro Max', snapshot), 'captured');
   assert.equal(classifyPage('https://example.com/', 'Error Page | eBay', snapshot), 'captured');
+});
+
+test('completed native wait deadlines fail the job without blocking the next job', async (t) => {
+  for (const diagnostic of [
+    'Wait timed out after 150ms',
+    "Timed out after 25000ms waiting for load state 'domcontentloaded'",
+    "Timed out after 150ms waiting for load state 'load'",
+    "Timed out after 150ms waiting for load state 'networkidle'",
+  ]) {
+    const directory = await mkdtemp(join(tmpdir(), 'relay-browser-wait-deadline-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    const output = JSON.stringify({ success: false, data: null, error: diagnostic });
+    await assert.rejects(withBrowserLock(directory, async () => parseBrowserReply(output, 'wait', 1)), {
+      code: 'BROWSER_WAIT_TIMEOUT',
+      message: 'BROWSER_WAIT_TIMEOUT: ' + diagnostic,
+    });
+    await assert.rejects(readFile(join(directory, 'job.lock/recovery.json')), { code: 'ENOENT' });
+    assert.equal(await withBrowserLock(directory, async () => 'next check completed'), 'next check completed');
+  }
+});
+
+test('ambiguous waits and non-wait timeouts still fence every later browser job', async (t) => {
+  const waitReply = { success: false, data: null, error: 'Wait timed out after 150ms' };
+  const cases = [
+    { operation: 'click', exitCode: 1, reply: waitReply },
+    { operation: 'open', exitCode: 1, reply: waitReply },
+    { operation: 'wait', exitCode: 0, reply: waitReply },
+    { operation: 'wait', exitCode: 2, reply: waitReply },
+    { operation: 'wait', exitCode: 1, reply: { ...waitReply, code: 'outcome_unknown' } },
+    { operation: 'wait', exitCode: 1, reply: { ...waitReply, code: 'unexpected_native_code' } },
+    { operation: 'wait', exitCode: 1, reply: { ...waitReply, data: {} } },
+    { operation: 'wait', exitCode: 1, reply: { ...waitReply, error: 'Wait timed out after 150ms; connection reset' } },
+    { operation: 'wait', exitCode: 1, reply: { ...waitReply, error: 'Timed out waiting for daemon response' } },
+    { operation: 'wait', exitCode: 1, reply: { ...waitReply, error: "Timed out after 150ms waiting for load state 'domcontentloaded'; socket closed" } },
+  ];
+  for (const { operation, exitCode, reply } of cases) {
+    const directory = await mkdtemp(join(tmpdir(), 'relay-browser-wait-uncertain-'));
+    t.after(() => rm(directory, { recursive: true, force: true }));
+    await assert.rejects(withBrowserLock(directory, async () => parseBrowserReply(
+      JSON.stringify(reply), operation, exitCode,
+    )), /BROWSER_OUTCOME_UNKNOWN/);
+    const recovery = JSON.parse(await readFile(join(directory, 'job.lock/recovery.json'), 'utf8'));
+    assert.equal(recovery.status, 'outcome_unknown');
+    let entered = false;
+    await assert.rejects(withBrowserLock(directory, async () => { entered = true; }), /BROWSER_OUTCOME_UNKNOWN/);
+    assert.equal(entered, false);
+  }
+});
+
+test('a completed helper never removes a replacement owner claim', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'relay-browser-owner-change-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const ownerPath = join(directory, 'job.lock/owner.json');
+  const replacement = JSON.stringify({ owner: 'another-job', token: 'replacement-claim' });
+  assert.equal(await withBrowserLock(directory, async () => {
+    const owner = JSON.parse(await readFile(ownerPath, 'utf8'));
+    assert.equal(owner.owner, 'local-browser-helper');
+    assert.equal(typeof owner.token, 'string');
+    assert.ok(owner.token.length > 0);
+    await writeFile(ownerPath, replacement);
+    return 'finished';
+  }), 'finished');
+  assert.equal(await readFile(ownerPath, 'utf8'), replacement);
+  await assert.rejects(withBrowserLock(directory, async () => 'must not enter'), /BROWSER_BUSY/);
+});
+
+test('an uncertain helper never writes recovery into a replacement owner claim', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'relay-browser-recovery-owner-change-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const ownerPath = join(directory, 'job.lock/owner.json');
+  const replacement = JSON.stringify({ owner: 'another-job', token: 'replacement-claim' });
+  await assert.rejects(withBrowserLock(directory, async () => {
+    await writeFile(ownerPath, replacement);
+    throw createOutcomeUnknownError('wait');
+  }), /BROWSER_OUTCOME_UNKNOWN/);
+  assert.equal(await readFile(ownerPath, 'utf8'), replacement);
+  await assert.rejects(readFile(join(directory, 'job.lock/recovery.json')), { code: 'ENOENT' });
 });

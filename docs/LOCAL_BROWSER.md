@@ -78,10 +78,14 @@ Use this helper for every scheduled job sharing the profile. It holds an atomic 
 | `captured` | Page evidence was saved; assess its contents |
 | `needs_attention` | A known check, error page, or missing search controls require inspection |
 | `busy` | Another job owns the profile; retry later |
-| `outcome_unknown` | A timeout or protocol failure leaves browser state uncertain; recovery is required |
-| `error` | Input, a completed command rejection, or another known operation failed |
+| `outcome_unknown` | An interrupted command or protocol/transport failure leaves browser state uncertain; recovery is required |
+| `error` | Input, a completed command rejection, or a completed condition wait failed |
 
-A successful operation or ordinary completed command failure releases the lock. A timeout, interrupted command, malformed reply, or timeout reply retains it. Killing a CLI process does not prove that the persistent browser daemon stopped the operation. The response includes `recovery: required` and `lockPath`; `job.lock/recovery.json` records the reason when it can be written. Later callers also report the unresolved outcome instead of reusing the profile.
+A successful operation or ordinary completed command failure releases only its own lock. Each helper claim has a unique token; a completed helper cannot remove or write recovery metadata into a replacement owner's claim.
+
+A native `wait` that returns its documented condition or load-state deadline as a complete JSON error reports `BROWSER_WAIT_TIMEOUT`. The check failed, but the next scheduled check can use the profile. The helper explicitly limits its search load wait to 25 seconds, below its 45-second subprocess deadline. It does not retry the search inside the failed job or declare that the page loaded.
+
+An interrupted CLI, malformed reply, daemon/connection timeout, explicit native `outcome_unknown`, or an ambiguous timeout for another operation still retains the lock. Killing a CLI process does not prove that the persistent browser daemon stopped the operation. The response includes `recovery: required` and `lockPath`; `job.lock/recovery.json` records the reason when it can be written. Later callers also report the unresolved outcome instead of reusing the profile.
 
 For recovery, first pause all callers. Inspect `job.lock/owner.json`, any recovery metadata, and the actual process state. A missing owner process alone does not establish that the browser is idle. Settle or close the dedicated browser and confirm no job is still running before removing only this profile's `job.lock` and retrying. Never infer staleness from elapsed time alone or delete a live lock. A process killed before it records recovery information can also leave a lock that requires inspection.
 
@@ -97,4 +101,6 @@ Run the focused checks locally:
 node --test test/local-browser.test.ts
 ```
 
-They cover competing jobs, cleanup after completed failures, retained locks after uncertain outcomes, protocol failures (including native `outcome_unknown` replies), safe HTTPS input, capture request parsing, and the observed eBay browser-check and error pages. A separate live check is needed to verify the installed browser, signed-in site session, and screenshot file on each machine.
+They cover competing jobs, cleanup after completed failures and native wait deadlines, retained locks after uncertain outcomes, replacement-owner protection, protocol failures (including native `outcome_unknown` replies), safe HTTPS input, capture request parsing, and the observed eBay browser-check and error pages. A separate live check is needed to verify the installed browser, signed-in site session, and screenshot file on each machine.
+
+On 14 December 2026, the pinned agent-browser 0.45.0 was checked in isolated headless Chrome sessions on the Mac. Function, text and selector deadlines returned `Wait timed out after 150ms`; a loopback page holding a blocking script returned `Timed out after 150ms waiting for load state 'domcontentloaded'` and the corresponding `load` error. A short `networkidle` deadline returned the same load-state form. Each was an exit-1 JSON failure followed by a successful URL read from the same reused daemon. Both isolated browsers were closed after verification; the shopping profile was not used for those checks.
