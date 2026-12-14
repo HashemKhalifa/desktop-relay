@@ -419,7 +419,7 @@ const dashboardServer = startDashboard({ directory: path.dirname(CONFIG_PATH), a
   upstream: upstream.state, sessions: sessions.size, activePosts, pid: process.pid, generation: upstream.generation,
   jobs: jobs.snapshot(),
   operations: operations.snapshot(),
-}));
+}), jobs.readOperatorLog);
 dashboardServer.on('error', (error) => console.error('dashboard listener:', error.message));
 
 upstream.start().then(() => {
