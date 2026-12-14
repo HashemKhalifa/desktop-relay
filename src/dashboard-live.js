@@ -21,7 +21,7 @@ async function refresh() {
     const expanded = new Set([...document.querySelectorAll('details[data-preserve-open][open]')].map(element => element.id));
     for (const element of next.querySelectorAll('details[data-preserve-open]')) element.open = expanded.has(element.id);
     document.querySelector('main').replaceWith(next);
-    status.textContent = `${snapshot.status.upstream === 'running' ? 'Connected' : 'Upstream ' + snapshot.status.upstream} · ${snapshot.status.sessions} MCP protocol sessions`;
+    status.textContent = `${snapshot.status.upstream === 'running' ? 'Connected' : 'Upstream ' + snapshot.status.upstream} · ${snapshot.status.sessions} MCP protocol ${snapshot.status.sessions === 1 ? 'session' : 'sessions'}`;
     status.dataset.state = snapshot.status.upstream === 'running' ? 'connected' : 'offline';
   } catch (error) {
     status.textContent = error.name === 'TimeoutError' || error instanceof TypeError ? 'Disconnected · retrying' : error.message;
