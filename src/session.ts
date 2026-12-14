@@ -138,10 +138,15 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     }
     if (ctx.jobs && isJobTool(name)) {
       const started = Date.now();
-      ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
-      const result = await callJobTool(ctx.jobs, session.principalId, session.grants, name, req.params.arguments ?? {});
-      ctx.audit('tool.result', { principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, ...resultBytes(result), isError: result.isError === true });
-      return result;
+      ctx.audit('tool.call', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
+      try {
+        const result = await callJobTool(ctx.jobs, session.principalId, session.grants, name, req.params.arguments ?? {});
+        ctx.audit('tool.result', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, ...resultBytes(result), isError: result.isError === true });
+        return result;
+      } catch (error) {
+        ctx.audit('tool.error', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, reason: 'request_failed' });
+        throw error;
+      }
     }
     if (name === readResultTool.name) {
       const result = ctx.results.read(session.principalId, session.grants, req.params.arguments ?? {});

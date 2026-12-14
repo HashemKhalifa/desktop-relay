@@ -132,6 +132,7 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
     const denied = await stranger.callTool({ name: 'get_relay_job', arguments: { jobId } });
     assert.equal(denied.isError, true);
     assert.equal(denied.structuredContent?.code, 'not_found');
+    await assert.rejects(stranger.callTool({ name: 'start_relay_job', arguments: { ...request, requestKey: 'runtime:unauthorized' } }), /tool not available/);
 
     const blocked = await second.callTool({ name: 'start_relay_job', arguments: { label: 'Blocked test', requestKey: 'runtime:blocked', command: 'relay-job-denied', shell: '/bin/bash' } });
     const blockedId = (blocked.structuredContent!.job as JobSummary).jobId;
@@ -159,6 +160,13 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
     const again = await restored.callTool({ name: 'start_relay_job', arguments: request });
     assert.equal((again.structuredContent!.job as JobSummary).jobId, jobId);
     assert.equal(fs.readFileSync(marker, 'utf8'), 'x');
+    const auditRows = fs.readFileSync(path.join(directory, 'audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    const calls = auditRows.filter(row => row.event === 'tool.call');
+    assert.ok(calls.length > 0);
+    for (const call of calls) {
+      assert.equal(typeof call.operationId, 'string');
+      assert.equal(auditRows.filter(row => row.operationId === call.operationId && (row.event === 'tool.result' || row.event === 'tool.error')).length, 1);
+    }
   } finally {
     for (const client of clients) await client.close().catch(() => {});
     await stop(child);
