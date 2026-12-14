@@ -4,16 +4,18 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import * as creds from './creds.ts';
-import { createSession, closeSession, type Session, type SessionCtx } from './session.ts';
+import { createSession, closeSession, availableSessionTools, relayToolNames, type Session, type SessionCtx } from './session.ts';
 import { Upstream } from './upstream.ts';
-import { unknownGrantNames } from './policy.ts';
+import { unknownGrantNames, grantedToolNames } from './policy.ts';
 import { ResultStore } from './results.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { startDashboard } from './dashboard-server.ts';
 import { createJobService } from './jobs.ts';
 import { upstreamJobExecutor } from './job-upstream.ts';
 import { createOperationTracker } from './operations.ts';
+import { loadRelayDevice, parseDeviceName, readRelayBuild, relayStatus, type RelayInstance } from './identity.ts';
 
 interface Config {
   listenHost: string;
@@ -33,6 +35,7 @@ interface Config {
   maxSessions: number;
   dashboardPort: number;
   jobs: { directory: string; maxJobs?: number; maxActiveJobs?: number; maxLogBytes?: number; retentionMs?: number; pollIntervalMs?: number };
+  deviceName: string;
 }
 
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -68,6 +71,7 @@ function loadConfig(): Config {
       maxJobs: raw.jobs?.maxJobs, maxActiveJobs: raw.jobs?.maxActiveJobs, maxLogBytes: raw.jobs?.maxLogBytes,
       retentionMs: raw.jobs?.retentionMs, pollIntervalMs: raw.jobs?.pollIntervalMs,
     },
+    deviceName: parseDeviceName(raw.deviceName),
   };
   if (!Array.isArray(cfg.upstreamCmd) || cfg.upstreamCmd.length === 0 || !path.isAbsolute(cfg.upstreamCmd[0])) {
     throw new Error('config.upstreamCmd must be a non-empty array whose first element is an absolute path');
@@ -85,6 +89,12 @@ try {
   process.exit(2);
 }
 const storeRef = { current: store };
+const instance: RelayInstance = {
+  device: loadRelayDevice(cfg.configDir, cfg.deviceName),
+  version: PKG.version,
+  build: readRelayBuild(path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)))),
+  startedAt: new Date().toISOString(),
+};
 
 const upstream = new Upstream(cfg.upstreamCmd[0], cfg.upstreamCmd.slice(1), cfg.upstreamCwd, PKG.version);
 const sessions = new Map<string, Session>();
@@ -133,8 +143,20 @@ const ctx: SessionCtx = {
   maxSessions: cfg.maxSessions,
   results: new ResultStore(),
   jobs,
+  relayStatus: statusForTools,
   audit,
 };
+
+function statusForTools(tools: string[]) {
+  return relayStatus(instance, {
+    upstream: upstream.state, generation: upstream.generation, sessions: sessions.size, activePosts, pid: process.pid,
+  }, tools);
+}
+
+function localStatus() {
+  const grants = grantedToolNames({ tools: 'all', allowSharedHistory: false }, relayToolNames(ctx));
+  return statusForTools(availableSessionTools(ctx, grants).map(tool => tool.name));
+}
 
 const allowedHosts = new Set<string>([
   `${cfg.listenHost}:${cfg.listenPort}`,
@@ -340,14 +362,7 @@ function applyControl(op: Record<string, unknown>): object {
     case 'list':
       return { ok: true, principals: creds.describe(storeRef.current) };
     case 'status':
-      return {
-        ok: true,
-        upstream: upstream.state,
-        generation: upstream.generation,
-        sessions: sessions.size,
-        activePosts,
-        pid: process.pid,
-      };
+      return { ok: true, ...localStatus() };
     default:
       return { ok: false, error: 'unknown op' };
   }
@@ -389,7 +404,7 @@ upstream.onstatechange = (state, generation) => {
     for (const sess of [...sessions.values()]) closeSession(ctx, sess);
   }
   if (state === 'running') {
-    const inventory = upstream.toolInventory().map((t) => t.name);
+    const inventory = relayToolNames(ctx);
     for (const p of storeRef.current.principals) {
       const unknown = unknownGrantNames(p.tools, inventory);
       if (unknown.length) alert('unknown-tool-grant', `principal ${p.name} grants unknown tools: ${unknown.join(',')}`);
@@ -416,7 +431,7 @@ const httpServer = http.createServer((req, res) => {
 });
 const controlServer = startControlSocket();
 const dashboardServer = startDashboard({ directory: path.dirname(CONFIG_PATH), auditPath: cfg.auditPath, port: cfg.dashboardPort }, () => ({
-  upstream: upstream.state, sessions: sessions.size, activePosts, pid: process.pid, generation: upstream.generation,
+  ...localStatus(),
   jobs: jobs.snapshot(),
   operations: operations.snapshot(),
 }), jobs.readOperatorLog);

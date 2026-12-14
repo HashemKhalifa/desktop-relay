@@ -9,6 +9,7 @@ import {
   ListToolsRequestSchema,
   McpError,
   ReadResourceRequestSchema,
+  type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { credentialValid, type Credential, type Principal, type Store } from './creds.ts';
 import { grantedToolNames } from './policy.ts';
@@ -19,6 +20,8 @@ import { browseFileTool, fileReadArgs, fileViewResult, fileViewerResource, fileV
 import { relayIcons } from './brand.ts';
 import type { JobService } from './jobs.ts';
 import { availableJobTools, callJobTool, isJobTool } from './job-tools.ts';
+import type { RelayStatus } from './identity.ts';
+import { relayStatusTool, relayStatusResult } from './status-tool.ts';
 
 export interface Session {
   id: string | undefined;
@@ -42,7 +45,22 @@ export interface SessionCtx {
   maxSessions: number;
   results: ResultStore;
   jobs?: JobService;
+  relayStatus?: (tools: string[]) => RelayStatus;
   audit: (event: string, fields: Record<string, unknown>) => void;
+}
+
+export function relayToolNames(ctx: SessionCtx): string[] {
+  return [...ctx.upstream.toolInventory().map(tool => tool.name), ...(ctx.relayStatus ? [relayStatusTool.name] : [])];
+}
+
+export function availableSessionTools(ctx: SessionCtx, grants: ReadonlySet<string>): Tool[] {
+  return [
+    ...ctx.upstream.toolInventory().filter(tool => grants.has(tool.name)).map(describeTool).map(withoutAutomaticWidget),
+    ...(ctx.relayStatus && grants.has(relayStatusTool.name) ? [relayStatusTool] : []),
+    ...(grants.size ? [readResultTool] : []),
+    ...(grants.has('read_file') ? [previewFileTool, browseFileTool] : []),
+    ...(ctx.jobs ? availableJobTools(grants) : []),
+  ];
 }
 
 function grantedResourceUris(ctx: SessionCtx, grants: Set<string>): Set<string> {
@@ -64,7 +82,8 @@ function grantedResourceUris(ctx: SessionCtx, grants: Set<string>): Set<string> 
 // progress route correctly by construction — the SDK aborts this handler's signal
 // and surfaces upstream progress only to this session's transport.
 export function createSession(ctx: SessionCtx, principal: Principal, credential: Credential): Session | null {
-  if (ctx.upstream.state !== 'running') return null;
+  const grants = grantedToolNames(principal, relayToolNames(ctx));
+  if (ctx.upstream.state !== 'running' && !grants.has(relayStatusTool.name)) return null;
   if (ctx.sessions.size >= ctx.maxSessions) {
     const idle = [...ctx.sessions.values()]
       .filter((s) => s.activeRequests === 0 && Date.now() - s.lastActivity >= 60_000)
@@ -84,7 +103,7 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     createdAt: Date.now(),
     lastActivity: Date.now(),
     activeRequests: 0,
-    grants: grantedToolNames(principal, ctx.upstream.toolInventory().map((t) => t.name)),
+    grants,
   };
 
   const transport = new StreamableHTTPServerTransport({
@@ -102,20 +121,24 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
   });
 
   const server = new Server(
-    { name: 'desktop-relay', title: 'Desktop Relay', version: ctx.version, icons: relayIcons },
+    { name: 'desktop-relay', title: ctx.relayStatus?.([]).device.displayName ?? 'Desktop Relay', version: ctx.version, icons: relayIcons },
     { capabilities: { tools: {}, resources: {} } },
   );
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [...ctx.upstream.toolInventory().filter((t) => session.grants.has(t.name)).map(describeTool).map(withoutAutomaticWidget), ...(session.grants.size ? [readResultTool] : []), ...(session.grants.has('read_file') ? [previewFileTool, browseFileTool] : []), ...(ctx.jobs ? availableJobTools(session.grants) : [])],
+    tools: availableSessionTools(ctx, session.grants),
   }));
 
   server.setRequestHandler(ListResourcesRequestSchema, async (req, extra) => {
+    const viewer = session.grants.has('read_file') && !req.params?.cursor
+      ? [{ uri: fileViewerUri, name: 'Desktop Relay file viewer', mimeType: 'text/html;profile=mcp-app' }]
+      : [];
+    if (ctx.upstream.state !== 'running') return { resources: viewer };
     const { client, generation } = ctx.upstream.getClient();
     const page = await client.listResources(req.params ?? {}, { signal: extra.signal, timeout: ctx.rpcDeadlineMs });
     if (generation !== ctx.upstream.generation) throw new McpError(ErrorCode.InvalidRequest, 'upstream changed');
     const allowed = grantedResourceUris(ctx, session.grants);
-    return { ...page, resources: [...page.resources.filter((resource) => allowed.has(resource.uri)), ...(session.grants.has('read_file') && !req.params?.cursor ? [{ uri: fileViewerUri, name: 'Desktop Relay file viewer', mimeType: 'text/html;profile=mcp-app' }] : [])] };
+    return { ...page, resources: [...page.resources.filter((resource) => allowed.has(resource.uri)), ...viewer] };
   });
 
   server.setRequestHandler(ReadResourceRequestSchema, async (req, extra) => {
@@ -162,6 +185,12 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     if (!browsing && req.params.arguments?.origin === 'ui') {
       ctx.audit('tool.denied', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, tool: name, reason: 'legacy-widget' });
       return { isError: true, content: [{ type: 'text', text: 'Legacy automatic previews are disabled. Use preview_relay_file to open a file explicitly. Do not retry this widget request.' }] };
+    }
+    if (name === relayStatusTool.name && ctx.relayStatus) {
+      const output = relayStatusResult(req.params.arguments ?? {}, ctx.relayStatus(availableSessionTools(ctx, session.grants).map(tool => tool.name)));
+      ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
+      ctx.audit('tool.result', { principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ...resultBytes(output), isError: false });
+      return output;
     }
     if (previewing) {
       fileReadArgs(req.params.arguments ?? {});

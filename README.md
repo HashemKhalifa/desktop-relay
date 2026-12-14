@@ -7,7 +7,8 @@ on your own machine behind your own authenticated HTTPS endpoint, with no monthl
 tool-call quota.
 
 [Install](#install-with-cloudflare) · [ChatGPT setup](#chatgpt) ·
-[Recovery](docs/TROUBLESHOOTING.md) · [Releases](https://github.com/HashemKhalifa/desktop-relay/releases)
+[Recovery](docs/TROUBLESHOOTING.md) · [Device identity](docs/DEVICE_IDENTITY.md) ·
+[Releases](https://github.com/HashemKhalifa/desktop-relay/releases)
 
 The supported installation runs on a Mac that is awake, online, and logged in.
 This is access to your existing OS account: a client with command-execution
