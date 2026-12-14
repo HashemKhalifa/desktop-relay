@@ -1,5 +1,5 @@
-import { ErrorCode, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { RelayStatus } from './identity.ts';
+import { ErrorCode, McpError, type CompatibilityCallToolResult, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { RelayDevice, RelayStatus } from './identity.ts';
 
 export const relayStatusTool: Tool = {
   name: 'get_relay_status',
@@ -45,4 +45,8 @@ export const relayStatusTool: Tool = {
 export function relayStatusResult(args: Record<string, unknown>, status: RelayStatus) {
   if (Object.keys(args).length !== 0) throw new McpError(ErrorCode.InvalidParams, 'get_relay_status takes no arguments');
   return { content: [{ type: 'text' as const, text: JSON.stringify(status) }], structuredContent: { ...status } };
+}
+
+export function withRelayDevice(result: CompatibilityCallToolResult, device: RelayDevice): CompatibilityCallToolResult {
+  return { ...result, structuredContent: { ...result.structuredContent, device: { ...device } } };
 }

@@ -77,6 +77,17 @@ Build information is a startup observation, not a live `git status` of a checkou
 that may later change. It ignores untracked files. An exported source tree or missing
 Git produces explicit `null` values; Relay does not invent a revision.
 
+## Identify the source of managed jobs
+
+Authorized managed-job responses include `device` in their structured result, with
+only the installation ID and configured display name. Pair that ID with `jobId`
+when handing work between connections. The originating Relay still owns the job;
+a different installation cannot resolve or migrate it by its label.
+
+This provenance is part of the job response. Reading the full runtime status and
+capability inventory still requires the `get_relay_status` grant. Collected log text
+is unchanged and appears only once; device metadata never becomes log content.
+
 ## Count the installations a client is actually contacting
 
 A client can request status through each configured connection and deduplicate the
