@@ -114,7 +114,7 @@ test('dashboard runtime projection contains only safe summaries and explicitly l
   assert.equal(projectRuntimeStatus({ ...raw, reportedDeviceCount: 7, scope: 'all-connections' }).reportedDeviceCount, undefined);
   const page = renderOperations({ items: [], truncated: false, bytesRead: 0 }, new Date(later), safe);
   assert.match(page, /1 machine reported by this relay/);
-  assert.match(page, /7 MCP protocol sessions/);
+  assert.match(page, /7 legacy MCP sessions/);
   assert.match(page, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.ok(!page.includes('<img src=x'));
   assert.match(page, /Exit 1/);

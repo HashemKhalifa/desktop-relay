@@ -6,7 +6,8 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import * as creds from './creds.ts';
-import { createSession, closeSession, availableSessionTools, relayToolNames, type Session, type SessionCtx } from './session.ts';
+import { closeSession, availableSessionTools, relayToolNames, type Session, type SessionCtx } from './session.ts';
+import { createMcpDispatcher } from './mcp-http.ts';
 import { Upstream } from './upstream.ts';
 import { unknownGrantNames, grantedToolNames } from './policy.ts';
 import { ResultStore } from './results.ts';
@@ -146,6 +147,7 @@ const ctx: SessionCtx = {
   relayStatus: statusForTools,
   audit,
 };
+const mcp = createMcpDispatcher(ctx);
 
 function statusForTools(tools: string[]) {
   return relayStatus(instance, {
@@ -185,11 +187,6 @@ function readBody(req: http.IncomingMessage, maxBytes: number, deadlineMs: numbe
     req.on('end', () => { clearTimeout(timer); resolve(Buffer.concat(chunks)); });
     req.on('error', () => { clearTimeout(timer); resolve('too-slow'); });
   });
-}
-
-function findInitialize(body: unknown): boolean {
-  const msgs = Array.isArray(body) ? body : [body];
-  return msgs.some((m) => m && typeof m === 'object' && (m as { method?: string }).method === 'initialize');
 }
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -249,13 +246,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     return;
   }
 
-  const sidHeader = req.headers['mcp-session-id'];
-  const sessionId = typeof sidHeader === 'string' ? sidHeader : undefined;
-
   if (req.method === 'DELETE') {
-    const sess = sessionId !== undefined ? sessions.get(sessionId) : undefined;
-    if (!sess) { send(res, 404); return; }
-    await sess.transport.handleRequest(req, res);
+    await mcp.handle(req, res, undefined, principal, credential);
     return;
   }
 
@@ -274,37 +266,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
       return;
     }
 
-    if (sessionId !== undefined) {
-      const sess = sessions.get(sessionId);
-      if (!sess
-        || sess.generation !== upstream.generation
-        || !creds.credentialValid(storeRef.current, sess.credentialId)) {
-        if (sess) closeSession(ctx, sess);
-        send(res, 404);
-        return;
-      }
-      sess.activeRequests++;
-      sess.lastActivity = Date.now();
-      try {
-        await sess.transport.handleRequest(req, res, parsed);
-      } finally {
-        sess.activeRequests--;
-        sess.lastActivity = Date.now();
-      }
-      return;
-    }
-
-    if (!findInitialize(parsed)) { send(res, 400); return; }
-    const sess = createSession(ctx, principal, credential);
-    if (sess === null) { send(res, 503); return; }
-    sess.activeRequests++;
-    sess.lastActivity = Date.now();
-    try {
-      await sess.transport.handleRequest(req, res, parsed);
-    } finally {
-      sess.activeRequests--;
-      sess.lastActivity = Date.now();
-    }
+    await mcp.handle(req, res, parsed, principal, credential);
   } finally {
     activePosts--;
   }
@@ -449,6 +411,7 @@ async function shutdown() {
   stopping = true;
   const jobsClosed = jobs.close();
   for (const sess of [...sessions.values()]) closeSession(ctx, sess);
+  await mcp.close();
   await upstream.stop();
   await jobsClosed.catch((error) => console.error('job store shutdown:', error.message));
   httpServer.close();

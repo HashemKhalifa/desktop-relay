@@ -21,25 +21,27 @@ clients. Each installation serves one shared machine.
 
 ## Architecture
 
-```
-remote MCP client
-  -> https://<your-edge>/mcp               TLS at the edge
-  -> tunnel agent on your Mac              Cloudflare named tunnel
-  -> 127.0.0.1:8788  src/daemon.ts         auth + limits + audit
-       |-- one SDK Server + transport per client session   (session.ts)
-       |-- policy-checked tools and advertised UI resources (session.ts)
-       |-- one SDK Client + one desktop-commander child    (upstream.ts)
-  -> desktop-commander (stdio child)       the OSS MCP server
+```mermaid
+flowchart TD
+  Client["MCP client"] --> HTTP["TLS edge and authenticated relay"]
+  HTTP --> Legacy["Sessionful protocol"]
+  HTTP --> Modern["Per-request protocol"]
+  Legacy --> Handlers["Shared tool and resource handlers"]
+  Modern --> Handlers
+  Handlers --> Upstream["Desktop Commander child"]
 ```
 
-The relay **terminates** each downstream MCP connection: every remote client gets its
-own protocol session (capabilities, cancellation, progress ownership), while all
-sessions share one long-lived desktop-commander child — the "one device" semantic the
-vendor relay provides. Only the relay's own SDK Client ever initializes the child.
+The relay owns downstream protocol negotiation, permissions, cancellation and
+progress forwarding. Existing clients retain their sessionful connection; clients
+using protocol revision 2026-07-28 use a per-request server. Both paths share the
+same handlers and one long-lived Desktop Commander child. Only the relay's own
+upstream client initializes that child.
 
-Node 24 runs the TypeScript directly (native type stripping). Runtime deps:
-`@modelcontextprotocol/sdk@1.31.0` + `@wonderwhy-er/desktop-commander@0.2.52`, both
-exact-pinned.
+Node 24 or newer runs the TypeScript directly with native type stripping. Runtime
+dependencies are exact-pinned in [package.json](package.json). The v1 SDK keeps the
+legacy transport and upstream connection; the v2 server and Node adapter serve
+explicit modern requests. See [MCP compatibility](docs/MCP_COMPATIBILITY.md) for
+authentication, session ownership and client acceptance details.
 
 ## Install with Cloudflare
 
@@ -167,10 +169,11 @@ is stopped, run `bin/dc-relayctl restart`; if the Mac is asleep, offline, or log
 out, the public endpoint may be unavailable until it wakes and the user logs in.
 
 Wait for `status` to report `upstream: running` after a restart. The control socket
-can answer before the MCP listener is ready. **Zero MCP sessions is normal when
-no client has initialized a session.** It is a count of open protocol sessions,
-not a server-health indicator. Starting a new ChatGPT request establishes a session;
-you do not need to recreate the app or mint another credential after a restart.
+can answer before the MCP listener is ready. **Zero legacy MCP sessions is normal**
+when no sessionful client is connected or when clients use the modern per-request
+protocol. This count does not measure machines, jobs or server health. A sessionful
+client initializes again after a restart; the relay does not require another
+credential or a recreated app.
 
 Idle MCP sessions expire after 15 minutes. At the 300-session default limit, the relay can
 reclaim the oldest session idle for at least one minute; in-flight requests are
@@ -360,6 +363,7 @@ dependency-update workflow.
 - [DESIGN.md](DESIGN.md) — architecture, threat model, why protocol ownership
 - [SYNTHESIS.md](SYNTHESIS.md) — architecture decisions and rejected alternatives
 - [ACCEPTANCE.md](ACCEPTANCE.md) — the full verification contract
+- [MCP compatibility](docs/MCP_COMPATIBILITY.md) — legacy and modern protocol paths
 - [Context and dashboard design](docs/CONTEXT.md) — response limits, alternatives, and evidence
 - [vps/README.md](vps/README.md) — self-sovereign SSH edge
 
