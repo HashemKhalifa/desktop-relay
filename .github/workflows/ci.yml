@@ -25,4 +25,6 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build:viewer
       - run: git diff --exit-code -- src/file-viewer.bundle.js
+      - run: pnpm build:dashboard
+      - run: git diff --exit-code -- src/dashboard-log-viewer.bundle.js
       - run: pnpm check

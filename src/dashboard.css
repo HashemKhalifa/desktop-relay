@@ -121,3 +121,21 @@ body { margin: 0; padding: 24px; }
   .relay .work-item { padding: 16px 20px; }
   .relay .work-state { flex-shrink: 1; }
 }
+
+.relay .log-button { appearance: none; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); padding: 7px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.relay .log-button:hover:not(:disabled) { background: var(--subtle); border-color: var(--secondary); }
+.relay .log-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.relay .log-button:disabled { opacity: .5; cursor: default; }
+.relay .log-open { margin-top: 10px; }
+.relay .job-log-viewer { scroll-margin-top: 20px; }
+.relay .job-log-viewer[hidden] { display: none; }
+.relay .job-log-viewer h2, .relay .job-log-viewer p { overflow-wrap: anywhere; }
+.relay .log-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding: 14px 24px; }
+.relay .log-controls span { font-size: 11px; color: var(--muted); margin-left: auto; }
+.relay .log-status { padding: 0 24px 12px; font-size: 12px; }
+.relay .job-log-output { margin: 0; padding: 18px 24px; min-height: 100px; max-height: 420px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; border-block: 1px solid var(--line); background: var(--subtle); color: var(--ink); font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 2; }
+@media (max-width: 760px) {
+  .relay .log-controls, .relay .job-log-output { padding-inline: 20px; }
+  .relay .log-controls span { width: 100%; margin: 4px 0 0; }
+  .relay .job-log-output { max-height: 320px; }
+}

@@ -25,6 +25,7 @@ export interface DashboardRuntimeStatus {
   version?: string;
   build?: { revision: string | null; dirty: boolean | null };
   startedAt?: string;
+  jobLogsAvailable?: boolean;
 }
 
 const JOB_STATES = new Set(['starting', 'running', 'waiting_for_input', 'cancelling', 'succeeded', 'failed', 'cancelled', 'rejected', 'tracking_lost', 'outcome_unknown']);
@@ -48,7 +49,7 @@ function timestamp(value: unknown): string | undefined {
   return typeof value === 'string' && !Number.isNaN(Date.parse(value)) ? new Date(value).toISOString() : undefined;
 }
 
-function jobSummary(input: unknown): DashboardJob | undefined {
+export function projectJobSummary(input: unknown): DashboardJob | undefined {
   const value = object(input);
   const jobId = text(value.jobId, 128);
   const label = text(value.label, 200);
@@ -95,7 +96,7 @@ export function projectRuntimeStatus(input: unknown): DashboardRuntimeStatus {
   if (value.jobs !== undefined) {
     const snapshot = object(value.jobs);
     const jobs = Array.isArray(snapshot.jobs) ? snapshot.jobs : [];
-    const summaries = jobs.slice(0, MAX_ITEMS).map(jobSummary).filter((item): item is DashboardJob => item !== undefined);
+    const summaries = jobs.slice(0, MAX_ITEMS).map(projectJobSummary).filter((item): item is DashboardJob => item !== undefined);
     status.jobs = { total: Math.max(integer(snapshot.total), summaries.length), jobs: summaries, truncated: snapshot.truncated === true || jobs.length > MAX_ITEMS || integer(snapshot.total) > summaries.length };
   }
   const device = object(value.device);
@@ -115,5 +116,6 @@ export function projectRuntimeStatus(input: unknown): DashboardRuntimeStatus {
   };
   const startedAt = timestamp(value.startedAt);
   if (startedAt) status.startedAt = startedAt;
+  if (typeof value.jobLogsAvailable === 'boolean') status.jobLogsAvailable = value.jobLogsAvailable;
   return status;
 }

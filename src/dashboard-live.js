@@ -20,7 +20,23 @@ async function refresh() {
     if (!next) throw new Error('Invalid dashboard response');
     const expanded = new Set([...document.querySelectorAll('details[data-preserve-open][open]')].map(element => element.id));
     for (const element of next.querySelectorAll('details[data-preserve-open]')) element.open = expanded.has(element.id);
+    const logViewer = document.getElementById('job-log-viewer');
+    const focusedLogElement = logViewer?.contains(document.activeElement) ? document.activeElement : null;
+    const logOutput = logViewer?.querySelector('#job-log-output');
+    const logScroll = logOutput ? { top: logOutput.scrollTop, left: logOutput.scrollLeft } : null;
+    const selection = window.getSelection();
+    const logSelection = selection?.anchorNode && selection.focusNode && logViewer?.contains(selection.anchorNode) && logViewer.contains(selection.focusNode)
+      ? { anchorNode: selection.anchorNode, anchorOffset: selection.anchorOffset, focusNode: selection.focusNode, focusOffset: selection.focusOffset } : null;
+    if (logViewer) next.querySelector('#job-log-viewer')?.replaceWith(logViewer);
     document.querySelector('main').replaceWith(next);
+    if (focusedLogElement?.isConnected) focusedLogElement.focus({ preventScroll: true });
+    if (logSelection?.anchorNode.isConnected && logSelection.focusNode.isConnected) {
+      selection.setBaseAndExtent(logSelection.anchorNode, logSelection.anchorOffset, logSelection.focusNode, logSelection.focusOffset);
+    }
+    if (logOutput && logScroll) {
+      logOutput.scrollTop = logScroll.top;
+      logOutput.scrollLeft = logScroll.left;
+    }
     status.textContent = `${snapshot.status.upstream === 'running' ? 'Connected' : 'Upstream ' + snapshot.status.upstream} · ${snapshot.status.sessions} MCP protocol ${snapshot.status.sessions === 1 ? 'session' : 'sessions'}`;
     status.dataset.state = snapshot.status.upstream === 'running' ? 'connected' : 'offline';
   } catch (error) {

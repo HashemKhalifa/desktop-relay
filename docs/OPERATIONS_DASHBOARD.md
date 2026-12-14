@@ -28,6 +28,22 @@ that instance only. It is not a count of all machines connected to a client.
 The dashboard has no machine-name defaults derived from a person's hostname and
 no fixed fleet, website, browser profile or application integration.
 
+## Read a saved job log
+
+Select **View saved log** on a managed job. **Next page**, **Start** and
+**Refresh page** are explicit reads of saved output; there is no automatic log
+polling. Each page contains at most 12 KiB of UTF-8 output. The viewer replaces its
+previous page instead of accumulating an unbounded history, and stays open with
+the same page when the dashboard refreshes. Closing it clears the displayed log
+without stopping the job.
+
+The authenticated loopback `GET /job-log` endpoint accepts only a retained job UUID
+and a nonnegative byte cursor. It cannot read an arbitrary path or PID. A private
+local-operator callback uses the job service's existing saved-log pager, preserving
+independent cursors and retention/gap metadata. It adds no remote MCP permission.
+The endpoint projects safe metadata, limits page bytes, and never returns raw
+exception details.
+
 ## Bounded, read-only views
 
 The active-request tracker retains at most 128 operations. If that limit is
@@ -53,7 +69,10 @@ as stale instead of presenting it as current state.
 
 Dashboard runtime data is projected onto an explicit allowlist before returning
 it over HTTP. Command text, working directories, tool arguments, output, principal
-IDs and credentials are excluded. Job labels are supplied by their callers.
+IDs and credentials are excluded from snapshots. Job labels are supplied by
+their callers. Explicit log reads can contain sensitive command output; they
+remain behind the same local operator authentication and are rendered as text,
+never as HTML.
 Labels and other text are escaped before HTML rendering. Snapshot JSON and HTML
 remain behind the dashboard's local authentication and origin/host checks; the
 unauthenticated shell page contains no runtime data.
@@ -67,6 +86,8 @@ only presents their observations.
 `pnpm check` covers audit correlation, independent readers, bounded retention,
 uncertain outcomes, safe summary projection and local HTTP authorization. MCP
 integration tests exercise concurrent identical tool calls, errors and request
-cancellation. UI verification should use an isolated browser profile and a
+cancellation. The checked-in log-viewer bundle is built from TypeScript with the existing
+esbuild dependency; run `pnpm build:dashboard` after changing its source. Tests
+and CI reject a stale bundle. UI verification should use an isolated browser profile and a
 scratch dashboard instance, including mobile layout and a failed refresh; never
 point test fixtures at an installed configuration or browser session.
