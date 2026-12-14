@@ -11,6 +11,8 @@ import { unknownGrantNames } from './policy.ts';
 import { ResultStore } from './results.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { startDashboard } from './dashboard-server.ts';
+import { createJobService } from './jobs.ts';
+import { upstreamJobExecutor } from './job-upstream.ts';
 
 interface Config {
   listenHost: string;
@@ -29,6 +31,7 @@ interface Config {
   maxConcurrentPosts: number;
   maxSessions: number;
   dashboardPort: number;
+  jobs: { directory: string; maxJobs?: number; maxActiveJobs?: number; maxLogBytes?: number; retentionMs?: number; pollIntervalMs?: number };
 }
 
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -59,6 +62,11 @@ function loadConfig(): Config {
     maxConcurrentPosts: raw.maxConcurrentPosts ?? 32,
     maxSessions: raw.maxSessions ?? 300,
     dashboardPort: raw.dashboardPort ?? 8789,
+    jobs: {
+      directory: expandHome(raw.jobs?.directory ?? path.join(dir, 'jobs')),
+      maxJobs: raw.jobs?.maxJobs, maxActiveJobs: raw.jobs?.maxActiveJobs, maxLogBytes: raw.jobs?.maxLogBytes,
+      retentionMs: raw.jobs?.retentionMs, pollIntervalMs: raw.jobs?.pollIntervalMs,
+    },
   };
   if (!Array.isArray(cfg.upstreamCmd) || cfg.upstreamCmd.length === 0 || !path.isAbsolute(cfg.upstreamCmd[0])) {
     throw new Error('config.upstreamCmd must be a non-empty array whose first element is an absolute path');
@@ -110,6 +118,8 @@ function authFailed() {
   if (authFailWindow.length === 20) alert('auth-fail-burst', '20 auth failures in 60s');
 }
 
+const jobs = createJobService({ ...cfg.jobs, executor: upstreamJobExecutor(upstream, Math.min(cfg.rpcDeadlineMs, 30_000)), audit });
+
 const ctx: SessionCtx = {
   upstream,
   storeRef,
@@ -118,6 +128,7 @@ const ctx: SessionCtx = {
   rpcDeadlineMs: cfg.rpcDeadlineMs,
   maxSessions: cfg.maxSessions,
   results: new ResultStore(),
+  jobs,
   audit,
 };
 
@@ -370,6 +381,7 @@ upstream.onstatechange = (state, generation) => {
   // Sessions are bound to the child's protocol identity: when it dies every live
   // session is invalid regardless of which generation number is next.
   if (state === 'down' || state === 'dead') {
+    jobs.upstreamLost();
     for (const sess of [...sessions.values()]) closeSession(ctx, sess);
   }
   if (state === 'running') {
@@ -401,6 +413,7 @@ const httpServer = http.createServer((req, res) => {
 const controlServer = startControlSocket();
 const dashboardServer = startDashboard({ directory: path.dirname(CONFIG_PATH), auditPath: cfg.auditPath, port: cfg.dashboardPort }, () => ({
   upstream: upstream.state, sessions: sessions.size, activePosts, pid: process.pid, generation: upstream.generation,
+  jobs: jobs.snapshot(),
 }));
 dashboardServer.on('error', (error) => console.error('dashboard listener:', error.message));
 
@@ -414,6 +427,7 @@ let stopping = false;
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  jobs.close();
   for (const sess of [...sessions.values()]) closeSession(ctx, sess);
   await upstream.stop();
   httpServer.close();
