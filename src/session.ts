@@ -17,6 +17,8 @@ import { readResultTool, resultBytes, type ResultStore } from './results.ts';
 import type { Upstream } from './upstream.ts';
 import { browseFileTool, fileReadArgs, fileViewResult, fileViewerResource, fileViewerUri, previewFileTool, withoutAutomaticWidget } from './file-viewer.ts';
 import { relayIcons } from './brand.ts';
+import type { JobService } from './jobs.ts';
+import { availableJobTools, callJobTool, isJobTool } from './job-tools.ts';
 
 export interface Session {
   id: string | undefined;
@@ -39,6 +41,7 @@ export interface SessionCtx {
   rpcDeadlineMs: number;
   maxSessions: number;
   results: ResultStore;
+  jobs?: JobService;
   audit: (event: string, fields: Record<string, unknown>) => void;
 }
 
@@ -104,7 +107,7 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
   );
 
   server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: [...ctx.upstream.toolInventory().filter((t) => session.grants.has(t.name)).map(describeTool).map(withoutAutomaticWidget), ...(session.grants.size ? [readResultTool] : []), ...(session.grants.has('read_file') ? [previewFileTool, browseFileTool] : [])],
+    tools: [...ctx.upstream.toolInventory().filter((t) => session.grants.has(t.name)).map(describeTool).map(withoutAutomaticWidget), ...(session.grants.size ? [readResultTool] : []), ...(session.grants.has('read_file') ? [previewFileTool, browseFileTool] : []), ...(ctx.jobs ? availableJobTools(session.grants) : [])],
   }));
 
   server.setRequestHandler(ListResourcesRequestSchema, async (req, extra) => {
@@ -131,6 +134,13 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     if (session.generation !== ctx.upstream.generation || !credentialValid(ctx.storeRef.current, session.credentialId)) {
       closeSession(ctx, session);
       throw new McpError(ErrorCode.InvalidRequest, 'session invalid; re-initialize');
+    }
+    if (ctx.jobs && isJobTool(name)) {
+      const started = Date.now();
+      ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
+      const result = await callJobTool(ctx.jobs, session.principalId, session.grants, name, req.params.arguments ?? {});
+      ctx.audit('tool.result', { principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, ...resultBytes(result), isError: result.isError === true });
+      return result;
     }
     if (name === readResultTool.name) {
       const result = ctx.results.read(session.principalId, session.grants, req.params.arguments ?? {});

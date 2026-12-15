@@ -61,6 +61,9 @@ health check. CI runs the automated tests without production credentials or tunn
 Keep the MCP listener on loopback. Preserve tool grants and deny policy. Never
 retry a failed tool call automatically; it may already have executed.
 
+The [managed jobs guide](docs/JOBS.md) describes native job tools, ownership,
+retention, cancellation limits, and the isolated real-process acceptance test.
+
 ## Dependencies
 
 Use pnpm exclusively for project installs and commit `pnpm-lock.yaml` with manifest
