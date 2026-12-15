@@ -22,6 +22,9 @@ with Node 24 and 26. The installer and LaunchAgents require macOS.
 The file viewer's browser bundle is checked in. After editing
 `src/file-viewer-client.js`, run `pnpm build:viewer` and include the updated bundle.
 CI rebuilds it and rejects a stale bundle.
+After editing `src/dashboard-log-viewer.ts`, run `pnpm build:dashboard` and
+include the updated `src/dashboard-log-viewer.bundle.js`. Tests and CI also check
+that this bundle matches its TypeScript source.
 The daemon itself still needs no build step. See [the viewer guide](docs/FILE_VIEWER.md)
 for browser and MCP acceptance checks, including the repeatable authenticated
 ChatGPT smoke check in `scripts/verify-chatgpt.mjs`.

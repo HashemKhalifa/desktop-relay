@@ -127,11 +127,28 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
     const b = await reader.callTool({ name: 'read_relay_job_log', arguments: { jobId, cursor: 0 } });
     assert.deepEqual(a, b);
     assert.equal(a.content[0].type === 'text' && a.content[0].text, 'hello world\ndone');
+    const dashboardBase = 'http://127.0.0.1:' + dashboardPort;
+    const dashboardHeaders = { authorization: 'Bearer ' + fs.readFileSync(path.join(directory, 'dashboard.key'), 'utf8').trim() };
+    const logUrl = dashboardBase + '/job-log?jobId=' + jobId + '&cursor=0';
+    assert.equal((await fetch(logUrl)).status, 401);
+    const dashboardResponse = await fetch(logUrl, { headers: dashboardHeaders });
+    assert.equal(dashboardResponse.status, 200);
+    const dashboardLog = await dashboardResponse.json();
+    assert.equal(dashboardLog.text, a.content[0].type === 'text' && a.content[0].text);
+    assert.equal(dashboardLog.job.jobId, jobId);
+    assert.equal(dashboardLog.cursor, 0);
+    assert.equal(dashboardLog.nextCursor, Buffer.byteLength(dashboardLog.text));
+    assert.equal(dashboardLog.hasMore, false);
+    assert.deepEqual(Object.keys(dashboardLog).sort(), ['cursor', 'hasMore', 'job', 'log', 'nextCursor', 'text']);
+    assert.deepEqual(await (await fetch(logUrl, { headers: dashboardHeaders })).json(), dashboardLog);
+    assert.equal((await fetch(logUrl + '&path=' + encodeURIComponent(marker), { headers: dashboardHeaders })).status, 400);
+    assert.equal(fs.readFileSync(marker, 'utf8'), 'x');
     const stranger = await connect(base, other.secret); clients.push(stranger);
     assert.equal((await stranger.listTools()).tools.some(tool => tool.name === 'start_relay_job'), false);
     const denied = await stranger.callTool({ name: 'get_relay_job', arguments: { jobId } });
     assert.equal(denied.isError, true);
     assert.equal(denied.structuredContent?.code, 'not_found');
+    await assert.rejects(stranger.callTool({ name: 'start_relay_job', arguments: { ...request, requestKey: 'runtime:unauthorized' } }), /tool not available/);
 
     const blocked = await second.callTool({ name: 'start_relay_job', arguments: { label: 'Blocked test', requestKey: 'runtime:blocked', command: 'relay-job-denied', shell: '/bin/bash' } });
     const blockedId = (blocked.structuredContent!.job as JobSummary).jobId;
@@ -159,6 +176,13 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
     const again = await restored.callTool({ name: 'start_relay_job', arguments: request });
     assert.equal((again.structuredContent!.job as JobSummary).jobId, jobId);
     assert.equal(fs.readFileSync(marker, 'utf8'), 'x');
+    const auditRows = fs.readFileSync(path.join(directory, 'audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);
+    const calls = auditRows.filter(row => row.event === 'tool.call');
+    assert.ok(calls.length > 0);
+    for (const call of calls) {
+      assert.equal(typeof call.operationId, 'string');
+      assert.equal(auditRows.filter(row => row.operationId === call.operationId && (row.event === 'tool.result' || row.event === 'tool.error')).length, 1);
+    }
   } finally {
     for (const client of clients) await client.close().catch(() => {});
     await stop(child);

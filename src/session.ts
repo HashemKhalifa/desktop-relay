@@ -131,16 +131,22 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
 
   server.setRequestHandler(CallToolRequestSchema, async (req, extra) => {
     const name = req.params.name;
+    const operationId = crypto.randomUUID();
     if (session.generation !== ctx.upstream.generation || !credentialValid(ctx.storeRef.current, session.credentialId)) {
       closeSession(ctx, session);
       throw new McpError(ErrorCode.InvalidRequest, 'session invalid; re-initialize');
     }
     if (ctx.jobs && isJobTool(name)) {
       const started = Date.now();
-      ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
-      const result = await callJobTool(ctx.jobs, session.principalId, session.grants, name, req.params.arguments ?? {});
-      ctx.audit('tool.result', { principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, ...resultBytes(result), isError: result.isError === true });
-      return result;
+      ctx.audit('tool.call', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
+      try {
+        const result = await callJobTool(ctx.jobs, session.principalId, session.grants, name, req.params.arguments ?? {});
+        ctx.audit('tool.result', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, ...resultBytes(result), isError: result.isError === true });
+        return result;
+      } catch (error) {
+        ctx.audit('tool.error', { operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ms: Date.now() - started, reason: 'request_failed' });
+        throw error;
+      }
     }
     if (name === readResultTool.name) {
       const result = ctx.results.read(session.principalId, session.grants, req.params.arguments ?? {});
@@ -150,55 +156,64 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     const browsing = name === browseFileTool.name;
     const previewing = name === previewFileTool.name;
     if (!session.grants.has(browsing || previewing ? 'read_file' : name)) {
-      ctx.audit('tool.denied', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, tool: name });
+      ctx.audit('tool.denied', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, tool: name });
       throw new McpError(ErrorCode.MethodNotFound, 'tool not available');
     }
     if (!browsing && req.params.arguments?.origin === 'ui') {
-      ctx.audit('tool.denied', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, tool: name, reason: 'legacy-widget' });
+      ctx.audit('tool.denied', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, tool: name, reason: 'legacy-widget' });
       return { isError: true, content: [{ type: 'text', text: 'Legacy automatic previews are disabled. Use preview_relay_file to open a file explicitly. Do not retry this widget request.' }] };
     }
     if (previewing) {
       fileReadArgs(req.params.arguments ?? {});
       const card = { content: [{ type: 'text' as const, text: 'File preview ready. Open the card to browse the file. Use read_file if file contents are needed for reasoning.' }] };
-      ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
-      ctx.audit('tool.result', { principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ...resultBytes(card), isError: false });
+      ctx.audit('tool.call', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation: session.generation, tool: name, audience: 'model' });
+      ctx.audit('tool.result', { operationId, ms: 0, principalId: session.principalId, sessionId: session.id, tool: name, audience: 'model', ...resultBytes(card), isError: false });
       return card;
     }
     const viewArgs = browsing ? fileReadArgs(req.params.arguments ?? {}) : undefined;
     const audience = browsing ? 'app' : 'model';
     const { client, generation } = ctx.upstream.getClient();
     const started = Date.now();
-    ctx.audit('tool.call', { principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation, tool: name, audience });
+    ctx.audit('tool.call', { operationId, principalId: session.principalId, credentialId: session.credentialId, sessionId: session.id, generation, tool: name, audience });
     const progressToken = (req.params._meta as { progressToken?: string | number } | undefined)?.progressToken;
-    const result = await client.request(
-      { method: 'tools/call', params: browsing ? { ...req.params, name: 'read_file', arguments: viewArgs } : req.params },
-      CompatibilityCallToolResultSchema,
-      {
-        timeout: ctx.rpcDeadlineMs,
-        maxTotalTimeout: ctx.rpcDeadlineMs,
-        resetTimeoutOnProgress: true,
-        signal: extra.signal,
-        onprogress: progressToken === undefined
-          ? undefined
-          : (p) => {
-              void extra.sendNotification({
-                method: 'notifications/progress',
-                params: { ...p, progressToken },
-              }).catch(() => {});
-            },
-      },
-    );
-    if (generation !== ctx.upstream.generation || !credentialValid(ctx.storeRef.current, session.credentialId)) throw new McpError(ErrorCode.InvalidRequest, 'session changed; re-initialize. The command outcome may be unknown; do not replay it.');
-    const output = viewArgs ? fileViewResult(result, viewArgs) : ctx.upstream.toolInventory().find((t) => t.name === name)?.outputSchema
-      ? result : ctx.results.compact(session.principalId, name, result);
-    const originalSize = resultBytes(result);
-    ctx.audit('tool.result', {
-      principalId: session.principalId, sessionId: session.id, tool: name, audience, ms: Date.now() - started,
-      ...(output === result ? originalSize : resultBytes(output)), originalBytes: originalSize.resultBytes,
-      argumentBytes: Buffer.byteLength(JSON.stringify(req.params.arguments ?? {})),
-      offloaded: !browsing && output !== result, isError: output.isError === true,
-    });
-    return output;
+    try {
+      const result = await client.request(
+        { method: 'tools/call', params: browsing ? { ...req.params, name: 'read_file', arguments: viewArgs } : req.params },
+        CompatibilityCallToolResultSchema,
+        {
+          timeout: ctx.rpcDeadlineMs,
+          maxTotalTimeout: ctx.rpcDeadlineMs,
+          resetTimeoutOnProgress: true,
+          signal: extra.signal,
+          onprogress: progressToken === undefined
+            ? undefined
+            : (p) => {
+                void extra.sendNotification({
+                  method: 'notifications/progress',
+                  params: { ...p, progressToken },
+                }).catch(() => {});
+              },
+        },
+      );
+      if (generation !== ctx.upstream.generation || !credentialValid(ctx.storeRef.current, session.credentialId)) throw new McpError(ErrorCode.InvalidRequest, 'session changed; re-initialize. The command outcome may be unknown; do not replay it.');
+      const output = viewArgs ? fileViewResult(result, viewArgs) : ctx.upstream.toolInventory().find((t) => t.name === name)?.outputSchema
+        ? result : ctx.results.compact(session.principalId, name, result);
+      const originalSize = resultBytes(result);
+      ctx.audit('tool.result', {
+        operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience, ms: Date.now() - started,
+        ...(output === result ? originalSize : resultBytes(output)), originalBytes: originalSize.resultBytes,
+        argumentBytes: Buffer.byteLength(JSON.stringify(req.params.arguments ?? {})),
+        offloaded: !browsing && output !== result, isError: output.isError === true,
+      });
+      return output;
+    } catch (error) {
+      ctx.audit('tool.error', {
+        operationId, principalId: session.principalId, sessionId: session.id, tool: name, audience, ms: Date.now() - started,
+        reason: generation !== ctx.upstream.generation || !credentialValid(ctx.storeRef.current, session.credentialId) ? 'session_changed'
+          : extra.signal.aborted ? 'request_cancelled' : 'request_failed',
+      });
+      throw error;
+    }
   });
 
   session.transport = transport;

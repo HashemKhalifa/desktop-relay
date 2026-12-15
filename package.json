@@ -30,7 +30,8 @@
     "test": "node --test test/*.test.ts",
     "check:shell": "for file in install.sh uninstall.sh bin/dc-relayctl scripts/*.sh; do bash -n \"$file\" || exit; done",
     "check": "pnpm test && pnpm run check:shell",
-    "verify:context": "node scripts/verify-context.ts"
+    "verify:context": "node scripts/verify-context.ts",
+    "build:dashboard": "esbuild src/dashboard-log-viewer.ts --bundle --format=iife --target=es2022 --minify --legal-comments=eof --outfile=src/dashboard-log-viewer.bundle.js"
   },
   "packageManager": "pnpm@10.34.5"
 }

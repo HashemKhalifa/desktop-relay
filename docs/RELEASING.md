@@ -13,7 +13,8 @@ does not control GitHub repository visibility.
    ```bash
    pnpm install --frozen-lockfile
    pnpm build:viewer
-   git diff --exit-code -- src/file-viewer.bundle.js
+   pnpm build:dashboard
+   git diff --exit-code -- src/file-viewer.bundle.js src/dashboard-log-viewer.bundle.js
    pnpm check
    ```
 

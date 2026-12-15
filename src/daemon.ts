@@ -13,6 +13,7 @@ import { RateLimiter } from './rate-limit.ts';
 import { startDashboard } from './dashboard-server.ts';
 import { createJobService } from './jobs.ts';
 import { upstreamJobExecutor } from './job-upstream.ts';
+import { createOperationTracker } from './operations.ts';
 
 interface Config {
   listenHost: string;
@@ -90,12 +91,15 @@ const sessions = new Map<string, Session>();
 const rateLimiter = new RateLimiter();
 let activePosts = 0;
 let authFailWindow: number[] = [];
+const operations = createOperationTracker();
 
 function audit(event: string, fields: Record<string, unknown>) {
+  const ts = new Date().toISOString();
+  operations.record(event, fields, ts);
   try {
     const stat = fs.existsSync(cfg.auditPath) ? fs.statSync(cfg.auditPath) : null;
     if (stat && stat.size > 50 * 1024 * 1024) fs.renameSync(cfg.auditPath, cfg.auditPath + '.1');
-    fs.appendFileSync(cfg.auditPath, JSON.stringify({ ts: new Date().toISOString(), event, ...fields }) + '\n');
+    fs.appendFileSync(cfg.auditPath, JSON.stringify({ ts, event, ...fields }) + '\n');
   } catch (e) {
     console.error('audit write failed:', (e as Error).message);
   }
@@ -414,7 +418,8 @@ const controlServer = startControlSocket();
 const dashboardServer = startDashboard({ directory: path.dirname(CONFIG_PATH), auditPath: cfg.auditPath, port: cfg.dashboardPort }, () => ({
   upstream: upstream.state, sessions: sessions.size, activePosts, pid: process.pid, generation: upstream.generation,
   jobs: jobs.snapshot(),
-}));
+  operations: operations.snapshot(),
+}), jobs.readOperatorLog);
 dashboardServer.on('error', (error) => console.error('dashboard listener:', error.message));
 
 upstream.start().then(() => {
