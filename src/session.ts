@@ -36,12 +36,12 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     closeSession(ctx, idle);
   }
 
-  const session: Session = {
-    ...access, id: undefined,
+  const session: Session = Object.assign(access, {
+    id: undefined,
     transport: undefined as unknown as StreamableHTTPServerTransport,
     server: undefined as unknown as Server,
     createdAt: Date.now(), lastActivity: Date.now(), activeRequests: 0,
-  };
+  });
   const transport = new StreamableHTTPServerTransport({
     sessionIdGenerator: () => crypto.randomUUID(), keepAliveMs: 30_000,
     onsessioninitialized: id => {

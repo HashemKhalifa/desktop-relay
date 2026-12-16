@@ -60,8 +60,22 @@ export function relayServerInfo(ctx: RelayContext) {
 }
 
 export function createRelayAccess(ctx: RelayContext, principal: Principal, credential: Credential): RelayAccess {
-  return { principalId: principal.id, credentialId: credential.id, generation: ctx.upstream.generation,
-    grants: grantedToolNames(principal, relayToolNames(ctx)) };
+  const generation = ctx.upstream.generation;
+  let inventoryReady = ctx.upstream.state === 'running';
+  let grants = grantedToolNames(principal, relayToolNames(ctx));
+  return {
+    principalId: principal.id,
+    credentialId: credential.id,
+    generation,
+    get grants() {
+      // Negotiation can finish before this generation has loaded its tools.
+      if (!inventoryReady && ctx.upstream.state === 'running' && generation === ctx.upstream.generation) {
+        grants = grantedToolNames(principal, relayToolNames(ctx));
+        inventoryReady = true;
+      }
+      return grants;
+    },
+  };
 }
 
 function grantedResourceUris(ctx: RelayContext, grants: Set<string>): Set<string> {

@@ -4,6 +4,7 @@ import { once } from 'node:events';
 import test from 'node:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import type { Tool } from '@modelcontextprotocol/sdk/types.js';
 import { createSession, closeSession, type SessionCtx } from '../src/session.ts';
 import { Upstream } from '../src/upstream.ts';
 import { ResultStore } from '../src/results.ts';
@@ -17,8 +18,9 @@ const instance: RelayInstance = {
 
 test('native status is grant-scoped, uses the configured title, and remains readable without an upstream connection', async () => {
   const upstream = new Upstream(process.execPath, [], process.cwd(), 'test');
-  upstream.state = 'down';
-  upstream.toolInventory = () => [{ name: 'read_file', inputSchema: { type: 'object' } }, { name: 'write_file', inputSchema: { type: 'object' } }];
+  upstream.state = 'starting';
+  let inventory: Tool[] = [];
+  upstream.toolInventory = () => inventory;
   upstream.getClient = () => { throw new Error('native status must not dispatch to the upstream'); };
   const reader: Principal = { id: 'reader', name: 'reader', enabled: true, tools: ['get_relay_status'], allowSharedHistory: false, ratePerMinute: 60 };
   const restricted: Principal = { ...reader, id: 'restricted', tools: ['read_file'] };
@@ -60,13 +62,22 @@ test('native status is grant-scoped, uses the configured title, and remains read
     const result = await client.callTool({ name: 'get_relay_status', arguments: {} });
     assert.equal(result.isError, undefined);
     assert.equal(result.structuredContent?.scope, 'this-relay');
-    assert.equal(result.structuredContent?.upstream, 'down');
+    assert.equal(result.structuredContent?.upstream, 'starting');
     assert.deepEqual(result.structuredContent?.device, instance.device);
     assert.deepEqual(result.structuredContent?.capabilities, { tools: listed });
     await assert.rejects(client.callTool({ name: 'get_relay_status', arguments: { peers: true } }), /takes no arguments/);
     const full = await connect('all');
-    assert.ok((await full.listTools()).tools.some(tool => tool.name === 'get_relay_status'));
+    assert.deepEqual((await full.listTools()).tools.map(tool => tool.name).sort(), listed);
+    inventory = [
+      { name: 'read_file', inputSchema: { type: 'object' } },
+      { name: 'set_config_value', inputSchema: { type: 'object' } },
+    ];
     upstream.state = 'running';
+    const recovered = (await full.listTools()).tools.map(tool => tool.name).sort();
+    assert.deepEqual(recovered, ['browse_relay_file', 'get_relay_status', 'preview_relay_file', 'read_file', 'read_relay_result']);
+    const preview = await full.callTool({ name: 'preview_relay_file', arguments: { path: '/tmp/preview.txt' } });
+    assert.equal(preview.isError, undefined);
+    assert.deepEqual((await client.listTools()).tools.map(tool => tool.name).sort(), listed);
     const denied = await connect('restricted');
     assert.ok(!(await denied.listTools()).tools.some(tool => tool.name === 'get_relay_status'));
     await assert.rejects(denied.callTool({ name: 'get_relay_status', arguments: {} }), /not available/);
