@@ -37,7 +37,7 @@ async function refresh() {
       logOutput.scrollTop = logScroll.top;
       logOutput.scrollLeft = logScroll.left;
     }
-    status.textContent = `${snapshot.status.upstream === 'running' ? 'Connected' : 'Upstream ' + snapshot.status.upstream} · ${snapshot.status.sessions} MCP protocol ${snapshot.status.sessions === 1 ? 'session' : 'sessions'}`;
+    status.textContent = `${snapshot.status.upstream === 'running' ? 'Connected' : 'Upstream ' + snapshot.status.upstream} · ${snapshot.status.sessions} legacy MCP ${snapshot.status.sessions === 1 ? 'session' : 'sessions'}`;
     status.dataset.state = snapshot.status.upstream === 'running' ? 'connected' : 'offline';
   } catch (error) {
     status.textContent = error.name === 'TimeoutError' || error instanceof TypeError ? 'Disconnected · retrying' : error.message;

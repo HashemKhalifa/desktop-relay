@@ -4,16 +4,19 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import * as creds from './creds.ts';
-import { createSession, closeSession, type Session, type SessionCtx } from './session.ts';
+import { closeSession, availableSessionTools, relayToolNames, type Session, type SessionCtx } from './session.ts';
+import { createMcpDispatcher } from './mcp-http.ts';
 import { Upstream } from './upstream.ts';
-import { unknownGrantNames } from './policy.ts';
+import { unknownGrantNames, grantedToolNames } from './policy.ts';
 import { ResultStore } from './results.ts';
 import { RateLimiter } from './rate-limit.ts';
 import { startDashboard } from './dashboard-server.ts';
 import { createJobService } from './jobs.ts';
 import { upstreamJobExecutor } from './job-upstream.ts';
 import { createOperationTracker } from './operations.ts';
+import { loadRelayDevice, parseDeviceName, readRelayBuild, relayStatus, type RelayInstance } from './identity.ts';
 
 interface Config {
   listenHost: string;
@@ -33,6 +36,7 @@ interface Config {
   maxSessions: number;
   dashboardPort: number;
   jobs: { directory: string; maxJobs?: number; maxActiveJobs?: number; maxLogBytes?: number; retentionMs?: number; pollIntervalMs?: number };
+  deviceName: string;
 }
 
 const PKG = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
@@ -68,6 +72,7 @@ function loadConfig(): Config {
       maxJobs: raw.jobs?.maxJobs, maxActiveJobs: raw.jobs?.maxActiveJobs, maxLogBytes: raw.jobs?.maxLogBytes,
       retentionMs: raw.jobs?.retentionMs, pollIntervalMs: raw.jobs?.pollIntervalMs,
     },
+    deviceName: parseDeviceName(raw.deviceName),
   };
   if (!Array.isArray(cfg.upstreamCmd) || cfg.upstreamCmd.length === 0 || !path.isAbsolute(cfg.upstreamCmd[0])) {
     throw new Error('config.upstreamCmd must be a non-empty array whose first element is an absolute path');
@@ -85,6 +90,12 @@ try {
   process.exit(2);
 }
 const storeRef = { current: store };
+const instance: RelayInstance = {
+  device: loadRelayDevice(cfg.configDir, cfg.deviceName),
+  version: PKG.version,
+  build: readRelayBuild(path.dirname(fileURLToPath(new URL('../package.json', import.meta.url)))),
+  startedAt: new Date().toISOString(),
+};
 
 const upstream = new Upstream(cfg.upstreamCmd[0], cfg.upstreamCmd.slice(1), cfg.upstreamCwd, PKG.version);
 const sessions = new Map<string, Session>();
@@ -133,8 +144,21 @@ const ctx: SessionCtx = {
   maxSessions: cfg.maxSessions,
   results: new ResultStore(),
   jobs,
+  relayStatus: statusForTools,
   audit,
 };
+const mcp = createMcpDispatcher(ctx);
+
+function statusForTools(tools: string[]) {
+  return relayStatus(instance, {
+    upstream: upstream.state, generation: upstream.generation, sessions: sessions.size, activePosts, pid: process.pid,
+  }, tools);
+}
+
+function localStatus() {
+  const grants = grantedToolNames({ tools: 'all', allowSharedHistory: false }, relayToolNames(ctx));
+  return statusForTools(availableSessionTools(ctx, grants).map(tool => tool.name));
+}
 
 const allowedHosts = new Set<string>([
   `${cfg.listenHost}:${cfg.listenPort}`,
@@ -163,11 +187,6 @@ function readBody(req: http.IncomingMessage, maxBytes: number, deadlineMs: numbe
     req.on('end', () => { clearTimeout(timer); resolve(Buffer.concat(chunks)); });
     req.on('error', () => { clearTimeout(timer); resolve('too-slow'); });
   });
-}
-
-function findInitialize(body: unknown): boolean {
-  const msgs = Array.isArray(body) ? body : [body];
-  return msgs.some((m) => m && typeof m === 'object' && (m as { method?: string }).method === 'initialize');
 }
 
 async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -227,13 +246,8 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
     return;
   }
 
-  const sidHeader = req.headers['mcp-session-id'];
-  const sessionId = typeof sidHeader === 'string' ? sidHeader : undefined;
-
   if (req.method === 'DELETE') {
-    const sess = sessionId !== undefined ? sessions.get(sessionId) : undefined;
-    if (!sess) { send(res, 404); return; }
-    await sess.transport.handleRequest(req, res);
+    await mcp.handle(req, res, undefined, principal, credential);
     return;
   }
 
@@ -252,37 +266,7 @@ async function handle(req: http.IncomingMessage, res: http.ServerResponse) {
       return;
     }
 
-    if (sessionId !== undefined) {
-      const sess = sessions.get(sessionId);
-      if (!sess
-        || sess.generation !== upstream.generation
-        || !creds.credentialValid(storeRef.current, sess.credentialId)) {
-        if (sess) closeSession(ctx, sess);
-        send(res, 404);
-        return;
-      }
-      sess.activeRequests++;
-      sess.lastActivity = Date.now();
-      try {
-        await sess.transport.handleRequest(req, res, parsed);
-      } finally {
-        sess.activeRequests--;
-        sess.lastActivity = Date.now();
-      }
-      return;
-    }
-
-    if (!findInitialize(parsed)) { send(res, 400); return; }
-    const sess = createSession(ctx, principal, credential);
-    if (sess === null) { send(res, 503); return; }
-    sess.activeRequests++;
-    sess.lastActivity = Date.now();
-    try {
-      await sess.transport.handleRequest(req, res, parsed);
-    } finally {
-      sess.activeRequests--;
-      sess.lastActivity = Date.now();
-    }
+    await mcp.handle(req, res, parsed, principal, credential);
   } finally {
     activePosts--;
   }
@@ -295,6 +279,7 @@ function applyControl(op: Record<string, unknown>): object {
   const saveAndSwap = () => {
     creds.saveAtomic(cfg.secretsPath, next);
     storeRef.current = next;
+    mcp.closeInvalidRequests();
   };
   switch (op.op) {
     case 'mint': {
@@ -340,14 +325,7 @@ function applyControl(op: Record<string, unknown>): object {
     case 'list':
       return { ok: true, principals: creds.describe(storeRef.current) };
     case 'status':
-      return {
-        ok: true,
-        upstream: upstream.state,
-        generation: upstream.generation,
-        sessions: sessions.size,
-        activePosts,
-        pid: process.pid,
-      };
+      return { ok: true, ...localStatus() };
     default:
       return { ok: false, error: 'unknown op' };
   }
@@ -382,6 +360,7 @@ function startControlSocket() {
 
 upstream.onstatechange = (state, generation) => {
   audit('upstream.state', { state, generation });
+  mcp.closeInvalidRequests();
   // Sessions are bound to the child's protocol identity: when it dies every live
   // session is invalid regardless of which generation number is next.
   if (state === 'down' || state === 'dead') {
@@ -389,7 +368,7 @@ upstream.onstatechange = (state, generation) => {
     for (const sess of [...sessions.values()]) closeSession(ctx, sess);
   }
   if (state === 'running') {
-    const inventory = upstream.toolInventory().map((t) => t.name);
+    const inventory = relayToolNames(ctx);
     for (const p of storeRef.current.principals) {
       const unknown = unknownGrantNames(p.tools, inventory);
       if (unknown.length) alert('unknown-tool-grant', `principal ${p.name} grants unknown tools: ${unknown.join(',')}`);
@@ -403,6 +382,7 @@ setInterval(() => {
     if (!creds.credentialValid(storeRef.current, sess.credentialId)
       || (sess.activeRequests === 0 && Date.now() - sess.lastActivity > 15 * 60_000)) closeSession(ctx, sess);
   }
+  mcp.closeInvalidRequests();
 }, 15_000).unref();
 
 const httpServer = http.createServer((req, res) => {
@@ -416,7 +396,7 @@ const httpServer = http.createServer((req, res) => {
 });
 const controlServer = startControlSocket();
 const dashboardServer = startDashboard({ directory: path.dirname(CONFIG_PATH), auditPath: cfg.auditPath, port: cfg.dashboardPort }, () => ({
-  upstream: upstream.state, sessions: sessions.size, activePosts, pid: process.pid, generation: upstream.generation,
+  ...localStatus(),
   jobs: jobs.snapshot(),
   operations: operations.snapshot(),
 }), jobs.readOperatorLog);
@@ -434,6 +414,7 @@ async function shutdown() {
   stopping = true;
   const jobsClosed = jobs.close();
   for (const sess of [...sessions.values()]) closeSession(ctx, sess);
+  await mcp.close();
   await upstream.stop();
   await jobsClosed.catch((error) => console.error('job store shutdown:', error.message));
   httpServer.close();

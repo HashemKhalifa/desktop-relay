@@ -1,5 +1,28 @@
 # Changelog
 
+## 0.3.0 — 2026-12-16
+
+Changes since [v0.2.0](https://github.com/HashemKhalifa/desktop-relay/releases/tag/v0.2.0):
+
+- Add managed terminal jobs with explicit outcomes, incremental logs, and job IDs
+  that callers can use across MCP sessions. Managed job history persists across
+  relay restarts.
+- Show recent operations, managed job summaries, and saved job logs in the local
+  dashboard. The dashboard loads logs when an operator opens them.
+- Add a configurable relay name and a stable installation ID. Authorized clients
+  can inspect this relay with `get_relay_status`, and managed job responses include
+  the device that served them. Sessions opened during upstream startup refresh
+  their grants when that upstream finishes loading its tools.
+- Serve the 2026-07-28 MCP protocol alongside existing sessionful MCP clients on
+  the same authenticated endpoint. Both transports use the same tool and resource
+  policy, retain results per principal, and preserve managed job ownership.
+- Release the shared browser profile lock when a failed wait belongs to a job
+  that has already completed, so another browser operation can proceed.
+
+Existing credentials and tunnel configuration remain valid. Restart after updating
+and refresh the client's tool definitions to discover the new tools. Restarting
+clears MCP sessions and retained large results. Running processes may be interrupted.
+
 ## 0.2.0 — 2026-12-12
 
 Changes since [v0.1.0](https://github.com/HashemKhalifa/desktop-relay/releases/tag/v0.1.0):

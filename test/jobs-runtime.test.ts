@@ -12,6 +12,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { emptyStore, mint, saveAtomic } from '../src/creds.ts';
 import type { JobSummary } from '../src/jobs.ts';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 function quote(value: string) { return "'" + value.replaceAll("'", "'\\''") + "'"; }
@@ -56,6 +57,26 @@ async function connect(base: string, secret: string): Promise<Client> {
   return client;
 }
 
+async function modernCall(base: string, secret: string, name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+  const response = await fetch(base + '/mcp', {
+    method: 'POST', headers: {
+      'content-type': 'application/json', accept: 'application/json, text/event-stream', authorization: 'Bearer ' + secret,
+      'mcp-method': 'tools/call', 'mcp-name': name, 'mcp-protocol-version': '2026-07-28',
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: {
+      name, arguments: args, _meta: {
+        'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {},
+      },
+    } }),
+  });
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('mcp-session-id'), null);
+  const envelope = await response.json() as { result?: CallToolResult & { resultType?: string }; error?: unknown };
+  assert.ok(envelope.result, JSON.stringify(envelope.error));
+  assert.equal(envelope.result.resultType, 'complete');
+  return envelope.result;
+}
+
 async function job(client: Client, jobId: string): Promise<JobSummary> {
   const result = await client.callTool({ name: 'get_relay_job', arguments: { jobId } });
   assert.equal(result.isError, undefined);
@@ -73,7 +94,7 @@ async function until(client: Client, jobId: string, predicate: (value: JobSummar
   throw new Error('Unexpected job outcome: ' + JSON.stringify(latest));
 }
 
-test('real MCP clients hand off jobs, read logs independently, enforce ownership and cancel the real process tree', { timeout: 45_000 }, async () => {
+test('real legacy and modern MCP clients hand off jobs, read independent logs, enforce ownership and cancel the process tree', { timeout: 45_000 }, async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'relay-jobs-runtime-'));
   const configPath = path.join(directory, 'config.json');
   const upstreamHome = path.join(directory, 'upstream');
@@ -90,7 +111,7 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
   const dashboardPort = await port();
   const base = 'http://127.0.0.1:' + listenPort;
   fs.writeFileSync(configPath, JSON.stringify({
-    listenHost: '127.0.0.1', listenPort, dashboardPort, configDir: directory, upstreamCwd: directory,
+    listenHost: '127.0.0.1', listenPort, dashboardPort, configDir: directory, upstreamCwd: directory, deviceName: 'Build station',
     upstreamCmd: [process.execPath, path.join(root, 'test/fixtures/jobs-upstream.ts'), upstreamHome,
       path.join(root, 'node_modules/@wonderwhy-er/desktop-commander/dist')],
     secretsPath: path.join(directory, 'principals.json'), auditPath: path.join(directory, 'audit.jsonl'),
@@ -108,13 +129,20 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
   try {
     await ready(base, child, () => diagnostic, owner.secret);
     const first = await connect(base, owner.secret); clients.push(first);
+    const status = await first.callTool({ name: 'get_relay_status', arguments: {} });
+    const device = status.structuredContent!.device as { deviceId: string; displayName: string };
+    assert.equal(device.displayName, 'Build station');
+    assert.match(device.deviceId, /^[0-9a-f-]{36}$/);
+    assert.equal(status.structuredContent!.scope, 'this-relay');
+    assert.equal(status.structuredContent!.reportedDeviceCount, 1);
     const available = (await first.listTools()).tools.map(tool => tool.name);
     for (const name of ['start_relay_job', 'get_relay_job', 'read_relay_job_log', 'cancel_relay_job', 'list_relay_jobs']) assert.ok(available.includes(name));
     const marker = path.join(directory, 'submission-count.txt');
     const code = "require('fs').appendFileSync(" + JSON.stringify(marker) + ", 'x'); process.stdout.write('hello'); setTimeout(() => process.stdout.write(' world\\n'), 80); setTimeout(() => console.log('done'), 150)";
     const request = { label: 'Runtime verification', requestKey: 'runtime:once', command: quote(process.execPath) + ' -e ' + quote(code), shell: '/bin/bash' };
-    const submission = await first.callTool({ name: 'start_relay_job', arguments: request });
+    const submission = await modernCall(base, owner.secret, 'start_relay_job', request);
     const jobId = (submission.structuredContent!.job as JobSummary).jobId;
+    assert.deepEqual(submission.structuredContent!.device, device);
     await first.close();
     const second = await connect(base, owner.secret); clients.push(second);
     const repeated = await second.callTool({ name: 'start_relay_job', arguments: request });
@@ -126,6 +154,10 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
     const a = await second.callTool({ name: 'read_relay_job_log', arguments: { jobId, cursor: 0 } });
     const b = await reader.callTool({ name: 'read_relay_job_log', arguments: { jobId, cursor: 0 } });
     assert.deepEqual(a, b);
+    assert.deepEqual(a.structuredContent!.device, device);
+    const modernLog = await modernCall(base, owner.secret, 'read_relay_job_log', { jobId, cursor: 0 });
+    assert.deepEqual(modernLog.content, a.content);
+    assert.deepEqual(modernLog.structuredContent, a.structuredContent);
     assert.equal(a.content[0].type === 'text' && a.content[0].text, 'hello world\ndone');
     const dashboardBase = 'http://127.0.0.1:' + dashboardPort;
     const dashboardHeaders = { authorization: 'Bearer ' + fs.readFileSync(path.join(directory, 'dashboard.key'), 'utf8').trim() };
@@ -173,7 +205,9 @@ test('real MCP clients hand off jobs, read logs independently, enforce ownership
     assert.equal((await job(restored, jobId)).state, 'succeeded');
     const saved = await restored.callTool({ name: 'read_relay_job_log', arguments: { jobId } });
     assert.deepEqual(saved.content, a.content);
-    const again = await restored.callTool({ name: 'start_relay_job', arguments: request });
+    assert.deepEqual(saved.structuredContent!.device, device);
+    assert.deepEqual((await restored.callTool({ name: 'get_relay_status', arguments: {} })).structuredContent!.device, device);
+    const again = await modernCall(base, owner.secret, 'start_relay_job', request);
     assert.equal((again.structuredContent!.job as JobSummary).jobId, jobId);
     assert.equal(fs.readFileSync(marker, 'utf8'), 'x');
     const auditRows = fs.readFileSync(path.join(directory, 'audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>);

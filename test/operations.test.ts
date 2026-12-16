@@ -106,12 +106,15 @@ test('dashboard runtime projection contains only safe summaries and explicitly l
   const safe = projectRuntimeStatus(raw);
   assert.equal(safe.reportedDeviceCount, 1);
   assert.equal(safe.sessions, 7);
+  const unicodeName = '🔧'.repeat(80);
+  assert.equal(projectRuntimeStatus({ ...raw, device: { deviceId: 'device-id', displayName: unicodeName } }).device?.displayName, unicodeName);
+  assert.equal(projectRuntimeStatus({ ...raw, device: { deviceId: 'device-id', displayName: unicodeName + 'x' } }).device, undefined);
   assert.ok(!JSON.stringify(safe).includes('private-'));
   assert.ok(!JSON.stringify(safe).includes('/private/path'));
   assert.equal(projectRuntimeStatus({ ...raw, reportedDeviceCount: 7, scope: 'all-connections' }).reportedDeviceCount, undefined);
   const page = renderOperations({ items: [], truncated: false, bytesRead: 0 }, new Date(later), safe);
   assert.match(page, /1 machine reported by this relay/);
-  assert.match(page, /7 MCP protocol sessions/);
+  assert.match(page, /7 legacy MCP sessions/);
   assert.match(page, /&lt;img src=x onerror=alert\(1\)&gt;/);
   assert.ok(!page.includes('<img src=x'));
   assert.match(page, /Exit 1/);
