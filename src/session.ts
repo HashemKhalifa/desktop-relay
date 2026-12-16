@@ -82,8 +82,9 @@ function grantedResourceUris(ctx: SessionCtx, grants: Set<string>): Set<string> 
 // progress route correctly by construction — the SDK aborts this handler's signal
 // and surfaces upstream progress only to this session's transport.
 export function createSession(ctx: SessionCtx, principal: Principal, credential: Credential): Session | null {
-  const grants = grantedToolNames(principal, relayToolNames(ctx));
-  if (ctx.upstream.state !== 'running' && !grants.has(relayStatusTool.name)) return null;
+  let inventoryReady = ctx.upstream.state === 'running';
+  let grants = grantedToolNames(principal, relayToolNames(ctx));
+  if (!inventoryReady && !grants.has(relayStatusTool.name)) return null;
   if (ctx.sessions.size >= ctx.maxSessions) {
     const idle = [...ctx.sessions.values()]
       .filter((s) => s.activeRequests === 0 && Date.now() - s.lastActivity >= 60_000)
@@ -103,7 +104,14 @@ export function createSession(ctx: SessionCtx, principal: Principal, credential:
     createdAt: Date.now(),
     lastActivity: Date.now(),
     activeRequests: 0,
-    grants,
+    get grants() {
+      // Negotiation can finish before this generation has loaded its tools.
+      if (!inventoryReady && ctx.upstream.state === 'running' && session.generation === ctx.upstream.generation) {
+        grants = grantedToolNames(principal, relayToolNames(ctx));
+        inventoryReady = true;
+      }
+      return grants;
+    },
   };
 
   const transport = new StreamableHTTPServerTransport({
