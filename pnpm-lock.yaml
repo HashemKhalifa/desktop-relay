@@ -31,8 +31,8 @@ importers:
         specifier: 0.28.2
         version: 0.28.2
       highlight.js:
-        specifier: 11.12.0
-        version: 11.12.0
+        specifier: 11.13.0
+        version: 11.13.0
       zod:
         specifier: 3.25.76
         version: 3.25.76
@@ -1481,9 +1481,9 @@ packages:
   help-me@5.0.0:
     resolution: {integrity: sha512-7xgomUX6ADmcYzFik0HzAxh/73YlKR9bmFzf51CZwR+b6YtzU2m0u49hQCqV6SvlqIqsaxovfwdvbnsw3b/zpg==}
 
-  highlight.js@11.12.0:
-    resolution: {integrity: sha512-nbfWpyRMcMrPMmDwJB+dhX/eiaPKtc2RB+0QZskqJ3WjRA/FDS0e9hZrx8EC/lbEv8gXy98FcDbNa/dspAaJMg==}
-    engines: {node: '>=12.0.0'}
+  highlight.js@11.13.0:
+    resolution: {integrity: sha512-eyn4tCkC3kKevzvqd8cCxa2q32BRvWj9unB3+4X+2O1JYYuet+bOcKi5eSmnj/T4efffovvinVoYZa0qO/PgQw==}
+    engines: {node: '>=20.0.0'}
 
   hono@4.13.14:
     resolution: {integrity: sha512-yhRLQ21U6qa9Hsu2N7Qcbh8tE+WKEcoErjIo56LeSGiGXGp9sA7UpE86Ui9uexb61KakiGwuHMn2QdV7w6i6kQ==}
@@ -3234,7 +3234,7 @@ snapshots:
       exceljs: 4.4.0
       fastest-levenshtein: 1.0.16
       glob: 14.0.9
-      highlight.js: 11.12.0
+      highlight.js: 11.13.0
       isbinaryfile: 5.0.7
       markdown-it: 14.3.3
       md-to-pdf: 5.2.5
@@ -3925,7 +3925,7 @@ snapshots:
 
   help-me@5.0.0: {}
 
-  highlight.js@11.12.0: {}
+  highlight.js@11.13.0: {}
 
   hono@4.13.14: {}
 
@@ -4155,7 +4155,7 @@ snapshots:
       get-port: 5.1.1
       get-stdin: 8.0.0
       gray-matter: 4.0.3
-      highlight.js: 11.12.0
+      highlight.js: 11.13.0
       iconv-lite: 0.6.3
       listr: 0.14.3
       marked: 4.3.0
