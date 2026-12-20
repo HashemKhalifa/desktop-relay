@@ -23,7 +23,7 @@
     "@modelcontextprotocol/ext-apps": "1.1.2",
     "esbuild": "0.28.2",
     "highlight.js": "11.12.0",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "scripts": {
     "build:viewer": "esbuild src/file-viewer-client.js --bundle --format=iife --target=es2022 --minify --legal-comments=eof --outfile=src/file-viewer.bundle.js",
